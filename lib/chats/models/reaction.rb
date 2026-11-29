@@ -27,6 +27,13 @@ module Chats
     # Rails behavior: https://guides.rubyonrails.org/active_record_callbacks.html#using-both-after-create-commit-and-after-update-commit
     after_commit :broadcast_change, on: %i[create destroy]
 
+    # The tenant boundary at every write: a reaction is added and taken back
+    # only as its message's tenant (Chats::Tenancy.guard!).
+    # Before validation too: the validations read through the message.
+    before_validation { Chats::Tenancy.guard!(message) }
+    before_save { Chats::Tenancy.guard!(message) }
+    before_destroy { Chats::Tenancy.guard!(message) }
+
     # A reaction changes how its message renders, so it moves the message's
     # updated_at: that is what a thread catching up on missed broadcasts asks
     # for (Message.updated_after). update_columns, not touch: the

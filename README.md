@@ -426,7 +426,7 @@ conversation.post_system_message!("Ticket opened", metadata: { "event" => "opene
 message.metadata                                  # { "via" => "email", "external_id" => "<CAF…>" }
 ```
 
-A message written into the past sorts where it was said, is unread only for those whose read horizon is older still, and becomes the conversation's last message only if it is the newest. It is validated, broadcast and announced (`:message_created`) like any other.
+A message written into the past sorts where it was said, is unread only for those whose read horizon is older still, and becomes the conversation's last message only if it is the newest. It is validated, broadcast and announced (`:message_created`) like any other. `at:` sets `created_at` alone: `updated_at` stays the moment it was written down, which is how an open thread that missed the broadcast finds it when it catches up (it then re-renders its history, with the message in its place).
 
 ## 🏢 Multi-tenancy
 
@@ -448,7 +448,7 @@ From then on:
 - **A conversation is stamped** with the tenant in force when it is created, and **its messages inherit it**: a nullable polymorphic `tenant` (`tenant_type`, `tenant_id`) on `chats_conversations` and `chats_messages`.
 - **Everything reads inside the tenant.** `Chats::Conversation` and `Chats::Message` carry a default scope on it, so `chat_with`, `alice.chats`, the inbox, unread counts and badges, every engine endpoint (another tenant's conversation is the same 404 as one that doesn't exist) and your own `Chats::Message.where(…)` see that tenant's rows and no others.
 - **The same pair has one direct thread per tenant.** The tenant is part of a direct conversation's identity.
-- **The per-messager streams are per tenant** (`[tenant, messager, :chats_inbox]`, and the badge's and the dock's), and the jobs the broadcasts render in carry the tenant with them.
+- **The streams are per tenant**: the per-messager ones (`[tenant, messager, :chats_inbox]`, and the badge's and the dock's) and a conversation's own (`[tenant, conversation]`), so a conversation moved to another tenant leaves the subscribers of the one it left with nothing. The jobs the broadcasts render in carry the tenant with them.
 - **Nothing crosses**: see below.
 
 "No tenant" is a partition like any other. Where the resolver answers nil, the conversations with no tenant are the visible ones, which is where every row you already had lives until [you move it](docs/tenancy.md).
@@ -472,7 +472,7 @@ end
 
 It is then refused a seat anywhere else: `chat_with`, `message!`, a group, `add_participant!` and `reseat!` raise `Chats::TenantError` (a `Chats::NotAllowedError`, so one rescue covers both, and the engine answers it like any policy refusal). A model that doesn't answer, or answers nil, belongs to no tenant: it may converse in any, and its conversations are kept apart per tenant. That is the global `User` above.
 
-And at the write: a conversation loaded as one tenant is not written to as another (a record carried across a `with_tenant` block, a job that woke up in the wrong one). The message is invalid (`:wrong_tenant` on `:base`), so `message!` raises `ActiveRecord::RecordInvalid`.
+And at every write: a record loaded as one tenant is not changed as another (carried across a `with_tenant` block, held by a job that woke up in the wrong one). A new message into such a conversation is invalid (`:wrong_tenant` on `:base`, so `message!` raises `ActiveRecord::RecordInvalid`); everything else raises `Chats::TenantError` from the models' own callbacks: editing, deleting or destroying a message, saving or destroying a conversation, any change to a seat (joining, `reseat!`, `read!`, mute, leave) and adding or removing a reaction. `Chats.without_tenant` is the explicit way around, which is what `move_to_tenant!` and a backfill use. What callbacks cannot see is yours to keep inside the tenant (or the database's, below): `update_columns`, `delete` and raw SQL on a record you already hold. `update_all` and `delete_all` on the two models are scoped like any other query.
 
 ### How it relates to `can_message`
 
@@ -501,6 +501,8 @@ class ChatsUnreadEmailJob < ApplicationJob
   def perform(message) … end
 end
 ```
+
+A conversation or a message among the arguments (however nested) that is no longer that tenant's when the job runs (it was moved in between) is never handed to `perform`: the job raises `Chats::TenantError`, inside ActiveJob's own error handling, so `discard_on Chats::TenantError` drops it if that is what you want. Chats' own broadcast jobs skip silently in that case.
 
 Without it, a job runs where no tenant is in force. GlobalID still finds the message (it looks records up unscoped), but everything read through it (`message.conversation`, a partial) is scoped to no tenant, and under row-level security the lookup itself returns nothing.
 
@@ -542,7 +544,7 @@ Cast to your key's type (`::uuid`), name your own setting, and have `config.arou
 - **Seats and reactions carry no tenant.** They are reached through their conversation and message, which do (and the policies above read through them). `user.chat_participations` is the one association that lists a global user's seats in every tenant; `user.chats` and `user.chat_conversations` don't.
 - **It doesn't pick your tenant model or set your `Current`.** The resolver and `around_tenant` are yours.
 - **It doesn't re-key ids.** A conversation's id is as guessable as before; what changed is that another tenant's is a 404.
-- **Views you ejected** subscribe with the name they were ejected with. Under tenancy the three per-messager subscriptions must be `turbo_stream_from(*Chats.stream_for(messager, :chats_inbox))` (and `:chats_badge`, `:chats_dock`), as the bundled views now are. Without tenancy the two spellings are the same stream.
+- **Views you ejected** subscribe with the name they were ejected with. Under tenancy the three per-messager subscriptions must be `turbo_stream_from(*Chats.stream_for(messager, :chats_inbox))` (and `:chats_badge`, `:chats_dock`), and the thread's `turbo_stream_from(*Chats.stream_for(conversation))`, as the bundled views now are. Without tenancy each pair of spellings is the same stream.
 - **Set `config.tenant` in the initializer**, not later: the scope is installed at boot (and on each reload), and only when a resolver is set, so an app without one keeps ActiveRecord's cached `find` and every query it had.
 
 ## ✅ Official accounts: the verified badge
@@ -1140,6 +1142,7 @@ Chats.on(event, key: nil) { … }  Chats.reset_subscribers!  Chats.reset!  Chats
 Chats.current_tenant                                         # the tenant in force, or nil
 Chats.with_tenant(organization) { … }  Chats.without_tenant { … }
 Chats.stream_for(messager, :chats_badge)                     # [messager, name], or [tenant, messager, name]
+Chats.stream_for(conversation)                               # [conversation], or [tenant, conversation]
 Chats::TenantJob                                             # include it: a job runs as the tenant it was enqueued in
 Chats::Tenancy.enabled?  Chats::Tenancy.admits?(record)      # is there a resolver / may this record converse here
 ```

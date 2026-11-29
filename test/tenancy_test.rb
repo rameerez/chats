@@ -464,7 +464,7 @@ class TenancyTest < ActiveSupport::TestCase
     perform_enqueued_jobs
     Rails.cache.clear
 
-    bubble = capture_turbo_stream_broadcasts(conversation) do
+    bubble = capture_turbo_stream_broadcasts([@acme, conversation]) do
       inbox = capture_turbo_stream_broadcasts([@acme, @bob, :chats_inbox]) do
         dock = capture_turbo_stream_broadcasts([@acme, @bob, :chats_dock]) do
           @alice.message!(conversation, "second")

@@ -72,7 +72,7 @@ end
 
 `move_to_tenant!` is one transaction per conversation: its two columns, every message's, and, for a direct
 thread, its identity (`direct_key` carries the tenant, which is what gives the same pair a thread per tenant).
-It refuses, moving nothing, when a participant belongs to another tenant (`Chats::TenantError`) or when the pair
+It refuses, moving nothing, when a participant or the subject belongs to another tenant (`Chats::TenantError`) or when the pair
 already has a direct thread in the target tenant (`Chats::NotAllowedError`): merge or keep those by hand. It is
 idempotent, and `move_to_tenant!(nil)` is its inverse.
 
@@ -98,7 +98,12 @@ per-messager streams are named per tenant. Check:
   `Chats.without_tenant { … }`, behind your staff authorization.
 - **Views you ejected** subscribe through `Chats.stream_for`:
   `turbo_stream_from(*Chats.stream_for(chats_current_messager, :chats_inbox))` in the inbox,
-  `…(viewer, :chats_dock)` in the dock. `chats_unread_badge` does it for you.
+  `…(viewer, :chats_dock)` in the dock, `turbo_stream_from(*Chats.stream_for(conversation))` in the thread.
+  `chats_unread_badge` does it for you.
+- **Writes happen as the record's own tenant.** Code that loads a chats record in one organization and changes
+  it in another now raises `Chats::TenantError`; wrap deliberate cross-tenant maintenance in
+  `Chats.without_tenant`. A moved conversation changes streams, so a thread open on it in the tenant it left
+  stops receiving, and a job enqueued for it there raises (or is skipped, for chats' own broadcasts).
 - **A `can_message` that only compared organizations** can go: `chat_tenant` is that check, enforced beside
   blocking. Keep it for what is policy *within* a tenant.
 

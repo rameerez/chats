@@ -76,7 +76,7 @@ module Chats
 
         in_tenant_of(conversation) do
           Turbo::StreamsChannel.broadcast_append_later_to(
-            conversation,
+            *Chats.stream_for(conversation),
             target: dom_id(conversation, :messages),
             partial: MESSAGE_PARTIAL,
             locals: { message: message }
@@ -89,7 +89,7 @@ module Chats
       def message_updated(message)
         in_tenant_of(message.conversation) do
           Turbo::StreamsChannel.broadcast_replace_later_to(
-            message.conversation,
+            *Chats.stream_for(message.conversation),
             target: dom_id(message),
             partial: MESSAGE_PARTIAL,
             locals: { message: message }
@@ -106,7 +106,7 @@ module Chats
           # Hard delete: the row is gone — broadcast synchronously (nothing to
           # serialize into a job) and let inboxes re-render.
           Turbo::StreamsChannel.broadcast_remove_to(
-            message.conversation,
+            *Chats.stream_for(message.conversation),
             target: dom_id(message)
           )
 
@@ -120,7 +120,7 @@ module Chats
       def read_state(conversation)
         in_tenant_of(conversation) do
           Turbo::StreamsChannel.broadcast_replace_later_to(
-            conversation,
+            *Chats.stream_for(conversation),
             target: dom_id(conversation, :read_state),
             partial: READ_STATE_PARTIAL,
             locals: { conversation: conversation }
@@ -139,7 +139,7 @@ module Chats
       # first.
       def typing(conversation, messager)
         Turbo::StreamsChannel.broadcast_action_to(
-          conversation,
+          *Chats.stream_for(conversation),
           action: :chats_typing,
           target: dom_id(conversation, :typing),
           attributes: {

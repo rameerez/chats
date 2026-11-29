@@ -373,15 +373,30 @@ module Chats
       changed_at = [changed_at, newest].compact.max
       changed_seen |= sent.select { |message| message.updated_at == changed_at }.map { |message| message.id.to_s }
 
-      cursors_tag(after, changed_at, changed_seen)
+      cursors_tag(after, changed_at, changed_seen, expected: expected_bubbles)
     end
 
-    def cursors_tag(after, changed_at, changed_seen)
+    # The replaced bubbles that must be on the client's screen: created at or
+    # after its oldest bubble (`from`). One that isn't there was never
+    # appended: a message written into the past (`message!(…, at:)`) while
+    # the client wasn't listening, which is older than the creation cursor
+    # and so in nobody's "new" list. A replace of a bubble that isn't there
+    # does nothing, so the thread controller, told what to expect, asks for
+    # its history again and gets the message where it belongs.
+    def expected_bubbles
+      return [] if params[:from].blank?
+
+      from = time_from_us(params[:from])
+      @updated_messages.select { |message| message.created_at >= from }.map { |message| helpers.dom_id(message) }
+    end
+
+    def cursors_tag(after, changed_at, changed_seen, expected: [])
       helpers.turbo_stream_action_tag(
         :chats_caught_up,
         target: helpers.dom_id(@conversation, :messages),
         "data-after": microseconds(after), "data-changed": microseconds(changed_at),
         "data-changed-ids": changed_seen.join(","),
+        "data-expected": expected.join(" ").presence,
         # Which render of the thread asked: an answer for an earlier one is
         # ignored (see the thread controller's caughtUp).
         "data-render": params[:render].to_s.first(CURSOR_ID_LENGTH).presence

@@ -428,6 +428,44 @@ class MissedBroadcastRecoveryTest < ActionDispatch::IntegrationTest
                "a tab that skipped it as its own would miss what others wrote in the same window"
   end
 
+  # --- a message written into the past while the client wasn't listening --------
+
+  test "a backdated message missed by an open thread is named as expected, and the whole history has it in place" do
+    first = @bob.message!(@conversation, "first", at: 3.hours.ago)
+    shown = @bob.message!(@conversation, "shown")
+    cursors = cursor_after(shown).merge(from: microseconds(first.created_at))
+    imported = @bob.message!(@conversation, "imported while away", at: 2.hours.ago)
+    login_as @alice
+
+    get "/messages/#{@conversation.id}/refresh", params: cursors, headers: { "Accept" => TURBO_STREAM }
+
+    assert_response :success
+    tag = css_select("turbo-stream[action='chats_caught_up']").sole
+    assert_equal dom_id(imported), tag["data-expected"], "older than the creation cursor, yet not on that screen"
+    assert_empty css_select("turbo-stream[action='append']"), "never appended after newer bubbles"
+
+    # What the thread controller then asks for.
+    get "/messages/#{@conversation.id}/refresh", params: cursors.merge(full: 1, history: 1),
+                                                 headers: { "Accept" => TURBO_STREAM }
+    bodies = css_select("[data-chats--thread-target='message']").map { |node| node["id"] }
+    assert_equal [first, imported, shown].map { |message| dom_id(message) }, bodies
+  end
+
+  test "an edit of a bubble on screen is expected there; one older than the screen is not" do
+    off_screen = @bob.message!(@conversation, "scrolled away", at: 3.hours.ago)
+    oldest = @bob.message!(@conversation, "oldest on screen", at: 2.hours.ago)
+    shown = @bob.message!(@conversation, "shown")
+    cursors = cursor_after(shown).merge(from: microseconds(oldest.created_at))
+    travel 1.second
+    [off_screen, oldest].each { |message| message.edit!("edited") }
+    login_as @alice
+
+    get "/messages/#{@conversation.id}/refresh", params: cursors, headers: { "Accept" => TURBO_STREAM }
+
+    assert_equal dom_id(oldest), css_select("turbo-stream[action='chats_caught_up']").sole["data-expected"]
+    assert_nil css_select("turbo-stream[action='chats_caught_up']").sole["data-nothing"]
+  end
+
   private
 
   # The cursors the answer leaves the client at (its chats_caught_up action).

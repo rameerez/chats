@@ -222,6 +222,12 @@ module Chats
     # otherwise valid (see the method).
     validate :sender_must_still_be_allowed, on: :create
 
+    # The tenant boundary at every write (Chats::Tenancy.guard!): an edit,
+    # a tombstone, a destroy. (A create is refused by the validation above
+    # first, as an error on the record.)
+    before_save :guard_tenant
+    before_destroy :guard_tenant
+
     after_create :register_on_conversation
     after_create_commit :broadcast_created
     after_create_commit :notify_host
@@ -299,6 +305,7 @@ module Chats
     # #remove_reported_field!): a product lock must never shield reported
     # content from removal.
     def soft_delete!(enforce_lock: true)
+      Chats::Tenancy.guard!(self) # before the attachments are purged, not at the save after it
       refuse_when_locked! if enforce_lock
 
       case Chats.config.deletion
@@ -483,6 +490,10 @@ module Chats
       elsif !Chats.config.can_message.call(sender, other)
         errors.add(:base, :not_allowed)
       end
+    end
+
+    def guard_tenant
+      Chats::Tenancy.guard!(self)
     end
 
     # A message is its conversation's tenant's (the columns are copied, so

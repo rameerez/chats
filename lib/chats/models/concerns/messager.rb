@@ -203,7 +203,9 @@ module Chats
       attributes = { sender: self, body: body, reply_to: reply_to, author: author, action: action }
       attributes[:files] = files if files.present?
       attributes[:metadata] = metadata unless metadata.nil?
-      attributes[:created_at] = attributes[:updated_at] = at if at
+      # `created_at` alone: `updated_at` stays the moment it was written
+      # down, which is what an open thread's catch-up asks for.
+      attributes[:created_at] = at if at
       conversation.messages.create!(**attributes)
     end
 

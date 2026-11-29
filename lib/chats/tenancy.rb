@@ -149,6 +149,19 @@ module Chats
         key_of(record) == key_for(current)
       end
 
+      # THE write guard: raise Chats::TenantError unless +record+ (a
+      # conversation, a message) is the tenant in force's. Every tenanted
+      # write goes through it, from the models' own callbacks (see
+      # Chats::Conversation, Message, Participant, Reaction): a record
+      # loaded as one tenant is never changed as another. Nothing is asked
+      # without a resolver or inside `Chats.without_tenant`.
+      def guard!(record)
+        return unless scoping?
+        return if record && current?(record)
+
+        raise Chats::TenantError, "that conversation belongs to another tenant"
+      end
+
       # The tenant a messager or a subject BELONGS to: whatever its
       # `chat_tenant` answers. Most don't answer (a global `User` who may be
       # a customer of two organizations): they belong to none, may converse
@@ -303,12 +316,48 @@ module Chats
       end
 
       def perform_now
-        return super unless defined?(@chats_tenant) && @chats_tenant && Chats::Tenancy.enabled?
+        return super unless chats_tenant_carried?
 
         Chats::Tenancy.with(chats_located_tenant) { super }
       end
 
+      # GlobalID finds an argument whatever the tenant scope, so a record
+      # that changed tenant between `perform_later` and now (a conversation
+      # moved) would be handed to a job running as the tenant it left. It
+      # isn't: the job raises Chats::TenantError before `perform`, inside
+      # ActiveJob's own error handling (`discard_on Chats::TenantError` if
+      # that is what you want of it).
+      def self.included(base)
+        base.before_perform(&:chats_refuse_foreign_arguments!) if base.respond_to?(:before_perform)
+      end
+
+      def chats_refuse_foreign_arguments! # :nodoc:
+        return unless chats_tenant_carried?
+        return unless chats_tenanted_arguments(arguments).any? { |record| !Chats::Tenancy.current?(record) }
+
+        chats_foreign_argument!
+      end
+
       private
+
+      def chats_tenant_carried?
+        defined?(@chats_tenant) && @chats_tenant && Chats::Tenancy.enabled?
+      end
+
+      def chats_foreign_argument!
+        raise Chats::TenantError, "#{self.class.name} was enqueued for a record that is another tenant's now"
+      end
+
+      # Every conversation and message among the arguments, however nested
+      # (a broadcast's `locals:`).
+      def chats_tenanted_arguments(value)
+        case value
+        when Chats::Conversation, Chats::Message then [value]
+        when Array then value.flat_map { |item| chats_tenanted_arguments(item) }
+        when Hash then chats_tenanted_arguments(value.values)
+        else []
+        end
+      end
 
       def chats_carry_tenant?
         Chats::Tenancy.scoping?
@@ -331,7 +380,17 @@ module Chats
     module BroadcastJob
       include Job
 
+      def self.included(base)
+        base.before_perform(&:chats_refuse_foreign_arguments!)
+      end
+
       private
+
+      # A broadcast about a record that left the tenant it was enqueued in
+      # is not sent (its stream is the old tenant's): the job is skipped.
+      def chats_foreign_argument!
+        throw :abort
+      end
 
       def chats_carry_tenant?
         Chats::Tenancy.broadcasting?

@@ -53,13 +53,15 @@ module Chats
       assert_equal({}, @conversation.post_system_message!("plain").metadata)
     end
 
-    test "at: is when it was said — created_at and updated_at both" do
+    test "at: is when it was said (created_at); updated_at stays when it was written down" do
       at = 2.days.ago.change(usec: 0)
 
       message = @alice.message!(@bob, "from the archive", at: at)
+      note = message.conversation.post_system_message!("imported", at: at)
 
       assert_equal at, message.reload.created_at
-      assert_equal at, message.updated_at
+      assert_in_delta Time.current, message.updated_at, 5, "what an open thread's catch-up asks for"
+      assert_in_delta Time.current, note.reload.updated_at, 5
       assert_not message.edited?
       assert_in_delta Time.current, @alice.message!(@bob, "now", at: nil).created_at, 5
     end

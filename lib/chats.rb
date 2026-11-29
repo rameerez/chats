@@ -167,9 +167,19 @@ module Chats
     # where there is a tenant, so a person who is in two tenants never gets
     # one's badge on the other's page. For a host's own
     # `turbo_stream_from(*Chats.stream_for(current_user, :chats_badge))`.
-    def stream_for(messager, name)
+    #
+    # Given a conversation alone, its own stream (what the thread subscribes
+    # to): `[conversation]`, and `[tenant, conversation]` for a conversation
+    # that has one, so a conversation moved to another tenant
+    # (`move_to_tenant!`) leaves the subscribers of the one it left behind.
+    def stream_for(record, name = nil)
+      if name.nil?
+        tenant = Tenancy.enabled? ? record.own_tenant : nil
+        return tenant ? [tenant, record] : [record]
+      end
+
       tenant = current_tenant
-      tenant ? [tenant, messager, name] : [messager, name]
+      tenant ? [tenant, record, name] : [record, name]
     end
 
     # --- Events ---------------------------------------------------------------

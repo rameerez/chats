@@ -158,6 +158,10 @@ module Chats
     validate :groups_must_be_enabled, if: :group?
 
     before_validation :stamp_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
+    # The tenant boundary at every write (Chats::Tenancy.guard!): a
+    # conversation is saved and destroyed only as its own tenant.
+    before_save :guard_tenant
+    before_destroy :guard_tenant
     after_create_commit -> { Chats.notify(:conversation_created, conversation: self) }
 
     # --- Finding & creating ---------------------------------------------------
@@ -382,6 +386,8 @@ module Chats
     def reindex_direct_key! # :nodoc:
       return self unless direct?
 
+      Chats::Tenancy.guard!(self) # update_columns below runs no callback
+
       # `reset`: the caller just changed a seat, and a participants
       # association loaded BEFORE that would name the old pair.
       messagers = participants.reset.includes(:messager).filter_map(&:messager)
@@ -455,7 +461,7 @@ module Chats
     def post_system_message!(body, action: nil, metadata: nil, at: nil)
       attributes = { kind: "system", body: body, action: action }
       attributes[:metadata] = metadata unless metadata.nil?
-      attributes[:created_at] = attributes[:updated_at] = at if at
+      attributes[:created_at] = at if at
       messages.create!(**attributes)
     end
 
@@ -510,6 +516,7 @@ module Chats
     # this is bookkeeping, not domain change. updated_at is bumped manually
     # so fragment caches keyed on the conversation still invalidate.
     def register_last_message!(message) # :nodoc:
+      Chats::Tenancy.guard!(self)
       update_columns(
         last_message_at: message.created_at,
         last_message_id: message.id,
@@ -518,6 +525,7 @@ module Chats
     end
 
     def recompute_last_message! # :nodoc:
+      Chats::Tenancy.guard!(self)
       latest = messages.order(created_at: :desc, id: :desc).first
       update_columns(
         last_message_at: latest&.created_at,
@@ -594,7 +602,10 @@ module Chats
     # made by hand rather than through Tenancy.refuse_foreign!.
     def refuse_foreign_participants!(tenant)
       key = Chats::Tenancy.key_for(tenant)
-      foreign = participants.includes(:messager).filter_map(&:messager).find do |messager|
+      # The subject too: a conversation about one tenant's record must not
+      # carry it into another, where `conversation.subject` would read it.
+      bound = participants.includes(:messager).filter_map(&:messager) + [subject].compact
+      foreign = bound.find do |messager|
         own = Chats::Tenancy.tenant_of(messager)
         own && Chats::Tenancy.key_for(own) != key
       end
@@ -615,6 +626,10 @@ module Chats
       return unless self.class.where(direct_key: key).where.not(id: id).exists?
 
       raise Chats::NotAllowedError, "that conversation already exists in that tenant"
+    end
+
+    def guard_tenant
+      Chats::Tenancy.guard!(self)
     end
 
     def typing_recently?(messager)

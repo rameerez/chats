@@ -111,7 +111,7 @@ class TenancyRlsTest < ActiveSupport::TestCase
     conversation = Chats.with_tenant(@acme) { @alice.chat_with(@desk) }
 
     streams = capture_turbo_stream_broadcasts([@acme, @alice, :chats_badge]) do
-      bubble = capture_turbo_stream_broadcasts(conversation) do
+      bubble = capture_turbo_stream_broadcasts([@acme, conversation]) do
         Chats.with_tenant(@acme) { @desk.message!(conversation, "rendered under RLS") }
         perform_enqueued_jobs # no tenant in force here: each job brings its own
       end

@@ -382,4 +382,39 @@ class ThreadCatchUpTest < ActiveSupport::TestCase
       assert.deepStrictEqual(events[0].detail, { ids: ["message_1", "message_3"], until: 5000 })
     JAVASCRIPT
   end
+
+  # --- A message written into the past while the stream was down ---------------
+
+  test "an answer that replaced a bubble this thread doesn't have asks for the whole history" do
+    run_thread(<<~JAVASCRIPT)
+      thread.caughtUp({ detail: { after: 3_000_123, changed: 20_000_000, changedIds: ["9"], expected: ["message_2", "message_9"] } })
+
+      assert.strictEqual(page.requests.length, 1, "message_9 was never appended: its replace did nothing")
+      assert.strictEqual(asked().full, "1")
+      assert.deepStrictEqual(thread.reconciled, { after: 3_000_123, changed: 20_000_000, changedIds: ["9"] },
+                             "what to expect is not a cursor")
+    JAVASCRIPT
+  end
+
+  test "an answer whose replaced bubbles are all here asks for nothing more" do
+    run_thread(<<~JAVASCRIPT)
+      thread.caughtUp({ detail: { after: 3_000_123, changed: 20_000_000, changedIds: ["2"], expected: ["message_2"] } })
+      thread.caughtUp({ detail: { after: 3_000_123, changed: 20_000_000, changedIds: ["2"] } })
+
+      assert.strictEqual(page.requests.length, 0)
+    JAVASCRIPT
+  end
+
+  test "the chats_caught_up stream action hands the thread what the server expects on screen" do
+    run_thread(<<~JAVASCRIPT)
+      thread.registerCaughtUpStreamAction()
+      const events = []
+      const stream = {
+        targetElements: [{ dispatchEvent: (event) => events.push(event) }],
+        getAttribute: (name) => ({ "data-after": "1", "data-changed": "2", "data-expected": "message_2 message_9" })[name]
+      }
+      window.Turbo.StreamActions.chats_caught_up.call(stream)
+      assert.deepStrictEqual(events[0].detail.expected, ["message_2", "message_9"])
+    JAVASCRIPT
+  end
 end

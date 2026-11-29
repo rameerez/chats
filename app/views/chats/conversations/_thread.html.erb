@@ -78,7 +78,7 @@
               "contextmenu->chats--thread#contextMenu"
     } do %>
 
-  <%= turbo_stream_from conversation %>
+  <%= turbo_stream_from(*Chats.stream_for(conversation)) %>
 
   <%= yield %>
 

@@ -43,6 +43,13 @@ module Chats
     # concurrent joins race-safe. Same rationale as Conversation#direct_key.
     validate :group_must_have_room, on: :create
 
+    # The tenant boundary at every write to a seat (joining, reseating,
+    # reading, muting, leaving): only as its conversation's tenant. Not on
+    # destroy: seats are only ever destroyed with their conversation (which
+    # is guarded itself) or with their messager, an account that may hold
+    # seats in several tenants.
+    before_save { Chats::Tenancy.guard!(conversation) }
+
     after_update_commit :notify_departure, if: -> { saved_change_to_left_at? && left? }
 
     def owner? = role == "owner"

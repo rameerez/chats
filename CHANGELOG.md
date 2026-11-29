@@ -40,6 +40,19 @@ walks an existing install through it.
   (`:wrong_tenant` on `:base`; `en` and `es`). `Chats.can_message?` asks
   the boundary after blocks and before `config.can_message`, which stays
   the host's policy *within* a tenant.
+- **Every write is the record's own tenant's.** `Chats::Tenancy.guard!`,
+  called from `before_save` / `before_destroy` on conversations, messages
+  and reactions and `before_save` on seats, raises `Chats::TenantError`
+  when a record loaded as one tenant is edited, deleted, destroyed,
+  reseated, joined, read, muted, left or reacted to as another. The gem's
+  own `update_columns` paths (`recompute_last_message!`,
+  `reindex_direct_key!`) ask it too; `Chats.without_tenant` is the
+  explicit escape (`move_to_tenant!`, backfills). A seat's destroy is not
+  guarded: an account with seats in several tenants must stay deletable.
+- **A conversation's stream is its tenant's**
+  (`Chats.stream_for(conversation)` is `[tenant, conversation]`), so a
+  conversation moved with `move_to_tenant!` leaves the old tenant's open
+  subscriptions, and their signed stream tokens, with nothing.
 - **`Chats.with_tenant(tenant) { }`, `Chats.without_tenant { }`,
   `Chats.current_tenant`**, for jobs, consoles, importers and staff tools
   (plain yields without `config.tenant`, so a product gem can call them
@@ -51,7 +64,9 @@ walks an existing install through it.
   committed, and the jobs it enqueues (`Chats::InboxRefreshJob` and
   turbo-rails' broadcast jobs, tagged only when chats enqueued them) run
   inside `with_tenant`. **`Chats::TenantJob`** does the same for a host's
-  own job.
+  own job, and raises `Chats::TenantError` before `perform` when a
+  conversation or message among its arguments has left that tenant since
+  it was enqueued (chats' own broadcast jobs are skipped instead).
 - **Row-level security, documented and tested**: the README shows the four
   PostgreSQL policies (the two tenant tables by column, seats and reactions
   through their parent), and `test/tenancy_rls_test.rb` applies them as a
@@ -59,8 +74,8 @@ walks an existing install through it.
   under them. Nothing requires PostgreSQL.
 - **`Chats::Conversation#move_to_tenant!(tenant)`** for the rows an install
   already has: the conversation, its messages and its direct identity in one
-  transaction; refuses a collision or a participant of another tenant
-  before anything moves.
+  transaction; refuses a collision, or a participant or a subject of
+  another tenant, before anything moves.
 - **Guests are a documented, tested contract.** A class other than
   `config.messager_class` could always `acts_as_messager`; the README now
   says what such a messager must respond to (nothing: name, avatar and
@@ -88,7 +103,11 @@ walks an existing install through it.
 - **`message!(…, metadata:, at:)` and `post_system_message!(…, metadata:,
   at:)`**: the host's bag on the message (the `metadata` column has been
   there since 0.1) and when it was said. Nothing needs
-  `conversation.messages.create!` to set them any more.
+  `conversation.messages.create!` to set them any more. `at:` sets
+  `created_at` alone; an open thread that missed such a message's
+  broadcast finds it on catch-up (the answer's `chats_caught_up` names the
+  replaced bubbles the thread must have, `data-expected`, and a thread
+  missing one asks for its history again).
 
 ### Changed
 
@@ -103,7 +122,8 @@ walks an existing install through it.
 - The three per-messager subscriptions in the bundled views are written
   `turbo_stream_from(*Chats.stream_for(messager, :chats_inbox))`. Without
   tenancy that is the stream it always was; an ejected view needs the
-  change only if you turn tenancy on.
+  change only if you turn tenancy on. The thread's is
+  `turbo_stream_from(*Chats.stream_for(conversation))`, likewise.
 - `Chats::Messager::DEFAULT_CHAT_OPTIONS` has a `streams: true` key.
 
 ## [0.7.2] - 2026-10-19
