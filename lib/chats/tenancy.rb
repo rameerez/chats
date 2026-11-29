@@ -328,7 +328,7 @@ module Chats
       # ActiveJob's own error handling (`discard_on Chats::TenantError` if
       # that is what you want of it).
       def self.included(base)
-        base.before_perform(&:chats_refuse_foreign_arguments!) if base.respond_to?(:before_perform)
+        base.before_perform :chats_refuse_foreign_arguments! if base.respond_to?(:before_perform)
       end
 
       def chats_refuse_foreign_arguments! # :nodoc:
@@ -381,7 +381,7 @@ module Chats
       include Job
 
       def self.included(base)
-        base.before_perform(&:chats_refuse_foreign_arguments!)
+        base.before_perform :chats_refuse_foreign_arguments!
       end
 
       private
