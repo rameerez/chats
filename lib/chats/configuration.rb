@@ -140,6 +140,9 @@ module Chats
     # stamped with it, messages inherit it, and everything the gem reads is
     # scoped to it — see Chats::Tenancy.
     #   config.tenant = -> { Current.organization }
+    #
+    # It is called for every chats query, so make it a read of something
+    # already resolved (a Current attribute), never a lookup of its own.
     attr_reader :tenant
 
     # ->(tenant, work) { … work.call … } — how to BECOME a tenant for the

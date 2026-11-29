@@ -441,6 +441,8 @@ rails generate chats:tenancy && rails db:migrate
 config.tenant = -> { Current.organization }   # any record. nil, the default, is no tenancy at all
 ```
 
+The resolver runs for every chats query, so it should read something your app has already resolved (a `Current` attribute), not look anything up.
+
 From then on:
 
 - **A conversation is stamped** with the tenant in force when it is created, and **its messages inherit it**: a nullable polymorphic `tenant` (`tenant_type`, `tenant_id`) on `chats_conversations` and `chats_messages`.

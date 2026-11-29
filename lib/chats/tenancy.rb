@@ -51,6 +51,8 @@ module Chats
       Turbo::Streams::BroadcastStreamJob
     ].freeze
     JOB_KEY = "chats_tenant"
+    # Where a tenant model remembers the default scope this module gave it.
+    INSTALLED = :@chats_tenant_scope
 
     # What `Chats.without_tenant` puts in the execution state.
     BYPASS = Object.new.freeze
@@ -201,11 +203,13 @@ module Chats
       def install!
         MODELS.each do |name|
           model = name.constantize
-          next if installed_scopes.key?(model)
+          next if model.instance_variable_get(INSTALLED)
 
-          # `default_scope` is a private macro; this is the model declaring it.
+          # `default_scope` is a private macro; this is the model declaring
+          # it. What was installed is remembered ON the class, so a class
+          # reloaded in development (a new object) is scoped afresh.
           model.instance_exec { default_scope { Chats::Tenancy.scope(self) } }
-          installed_scopes[model] = model.default_scopes.last
+          model.instance_variable_set(INSTALLED, model.default_scopes.last)
         end
 
         BROADCAST_JOBS.each do |name|
@@ -218,10 +222,14 @@ module Chats
       # Take the default scope back off (the test suite's teardown: a model
       # with any default scope skips ActiveRecord's cached `find`).
       def uninstall! # :nodoc:
-        installed_scopes.each do |model, installed|
+        MODELS.each do |name|
+          model = name.constantize
+          installed = model.instance_variable_get(INSTALLED)
+          next if installed.nil?
+
           model.default_scopes = model.default_scopes.reject { |default| default.equal?(installed) }
+          model.instance_variable_set(INSTALLED, nil)
         end
-        installed_scopes.clear
         self
       end
 
@@ -266,11 +274,6 @@ module Chats
         result
       end
 
-      # { model => the default scope this module put on it }, compared by
-      # identity so a reloaded class (a new object) is scoped afresh.
-      def installed_scopes
-        @installed_scopes ||= {}.compare_by_identity
-      end
     end
 
     # Carries the tenant from where a job is enqueued to where it runs:
