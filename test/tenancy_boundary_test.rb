@@ -133,6 +133,55 @@ class TenancyBoundaryTest < ActiveSupport::TestCase
     assert_equal [mine], @message.reactions.reload.to_a
   end
 
+  # --- ...judged by the row as it is now, not by a stale instance ---------------
+
+  test "an instance loaded before its conversation moved does not write the tenant it moved to" do
+    stale = Chats::Message.find(@message.id)
+    stale_conversation = stale.conversation
+    stale_seat = stale_conversation.participant_for(@alice)
+    stale_reaction = Chats::Reaction.toggle!(message: stale, reactor: @bob, emoji: "👍")
+    Chats.without_tenant { Chats::Conversation.find(stale.conversation_id).move_to_tenant!(@globex) }
+
+    # Acme is in force, and every one of these instances still says "Acme".
+    assert_raises(Chats::TenantError) { stale.edit!("written by Acme after move") }
+    assert_raises(Chats::TenantError) { Chats::Message.instantiate(stale.attributes_before_type_cast).soft_delete! }
+    assert_raises(Chats::TenantError) { stale_conversation.update!(title: "Acme's") }
+    assert_raises(Chats::TenantError) { stale_conversation.recompute_last_message! }
+    assert_raises(Chats::TenantError) { stale_conversation.reindex_direct_key! }
+    assert_raises(Chats::TenantError) { stale_seat.read! }
+    assert_raises(Chats::TenantError) { stale_seat.reseat!(create_user(name: "Dave"), messages: true) }
+    assert_raises(Chats::TenantError) { stale_conversation.add_participant!(create_user(name: "Eve")) }
+    assert_raises(Chats::TenantError) { stale_reaction.destroy! }
+    assert_raises(Chats::TenantError) { Chats::Reaction.toggle!(message: stale, reactor: @alice, emoji: "🎉") }
+    assert_raises(Chats::TenantError) { @alice.message!(stale_conversation, "into Globex, as Acme") }
+
+    Chats.with_tenant(@globex) do
+      moved = Chats::Message.find(@message.id)
+      assert_equal "acme words", moved.body
+      assert_equal ["acme words"], moved.conversation.messages.map(&:body)
+      assert_equal 2, moved.conversation.participants.count
+      assert_equal 1, moved.reactions.count
+    end
+  end
+
+  test "the guard reads the row once per guarded write, and nothing at all without a resolver" do
+    # The guard's own read: the two tenant columns of one row, and nothing else.
+    reads = ->(statements) { statements.grep(/\ASELECT \S+tenant_type\S+ \S+tenant_id\S+ FROM/i) }
+
+    assert_equal 1, reads.call(capture_sql { @message.edit!("edited") }).size
+    assert_equal 1, reads.call(capture_sql { Chats::Tenancy.guard!(@conversation) }).size
+    assert_empty reads.call(capture_sql { Chats.without_tenant { Chats::Tenancy.guard!(@conversation) } })
+
+    Chats.config.tenant = nil
+    assert_empty(capture_sql { Chats::Tenancy.guard!(@conversation) })
+    statements = capture_sql do
+      @message.edit!("edited again")
+      @alice.message!(@conversation, "more")
+      @conversation.participant_for(@bob).read!
+    end
+    assert_empty reads.call(statements)
+  end
+
   # --- Membership changes are the conversation's tenant's ---------------------
 
   test "nobody is added to a conversation of another tenant, not even a global user" do

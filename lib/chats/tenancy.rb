@@ -155,9 +155,15 @@ module Chats
       # Chats::Conversation, Message, Participant, Reaction): a record
       # loaded as one tenant is never changed as another. Nothing is asked
       # without a resolver or inside `Chats.without_tenant`.
+      #
+      # A persisted record is judged by the tenant its ROW has now, read at
+      # the guard (one primary-key read per guarded write, and only with a
+      # resolver), not by what the instance remembers: an instance loaded
+      # before its conversation moved to another tenant must not write
+      # there. A new record has no row yet and is judged by its attributes.
       def guard!(record)
         return unless scoping?
-        return if record && current?(record)
+        return if record && stored_key_of(record) == key_for(current)
 
         raise Chats::TenantError, "that conversation belongs to another tenant"
       end
@@ -257,6 +263,17 @@ module Chats
       end
 
       private
+
+      # The tenant in the row right now; the instance's own for a record
+      # that isn't saved yet (or whose row is already gone).
+      def stored_key_of(record)
+        return key_of(record) unless record.persisted?
+
+        stored = record.class.unscoped.where(record.class.primary_key => record.id).pick(*COLUMNS)
+        return key_of(record) if stored.nil?
+
+        stored.last && [stored.first, stored.last.to_s]
+      end
 
       def state
         ActiveSupport::IsolatedExecutionState[STATE]

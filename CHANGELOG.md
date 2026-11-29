@@ -47,7 +47,10 @@ walks an existing install through it.
   reseated, joined, read, muted, left or reacted to as another. The gem's
   own `update_columns` paths (`recompute_last_message!`,
   `reindex_direct_key!`) ask it too; `Chats.without_tenant` is the
-  explicit escape (`move_to_tenant!`, backfills). A seat's destroy is not
+  explicit escape (`move_to_tenant!`, backfills). A saved record is judged
+  by the tenant its row has at that moment (one primary-key read per
+  guarded write, none without a resolver), so an instance loaded before
+  its conversation moved cannot write where it went. A seat's destroy is not
   guarded: an account with seats in several tenants must stay deletable.
 - **A conversation's stream is its tenant's**
   (`Chats.stream_for(conversation)` is `[tenant, conversation]`), so a
