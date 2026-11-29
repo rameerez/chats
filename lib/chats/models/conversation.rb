@@ -421,8 +421,11 @@ module Chats
 
       Chats.without_tenant do
         refuse_foreign_participants!(tenant)
+        refuse_taken_identity!(tenant)
 
-        transaction do
+        # Its own savepoint: the unique index is the race's backstop, and a
+        # violation must not take a caller's transaction down with it.
+        transaction(requires_new: true) do
           update_columns(**columns, updated_at: Time.current)
           association(:tenant).reset
           messages.update_all(columns)
@@ -598,6 +601,20 @@ module Chats
       return if foreign.nil?
 
       raise Chats::TenantError, "#{foreign.class.name} #{foreign.id} belongs to another tenant"
+    end
+
+    # The pair's thread (about the same subject) already exists in +tenant+:
+    # checked before anything is written.
+    def refuse_taken_identity!(tenant)
+      return unless direct?
+
+      messagers = participants.includes(:messager).filter_map(&:messager)
+      return unless messagers.size == 2
+
+      key = self.class.direct_key_for(messagers, subject: subject, tenant: tenant)
+      return unless self.class.where(direct_key: key).where.not(id: id).exists?
+
+      raise Chats::NotAllowedError, "that conversation already exists in that tenant"
     end
 
     def typing_recently?(messager)

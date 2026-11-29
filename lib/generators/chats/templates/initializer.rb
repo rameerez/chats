@@ -29,6 +29,19 @@ Chats.configure do |config|
   # one conversation (default: chats' own filtered inbox):
   #
   #   acts_as_messager inbox: :grouped, group_path: ->(viewer) { support_path }
+  #
+  # A GUEST — the visitor of your chat widget, with no account and no chats
+  # screen of its own — is a messager too. `streams: false` says nobody will
+  # ever render an inbox, a badge or a dock for it, so nothing is broadcast
+  # to them (see the README's "Guests"):
+  #
+  #   class Visitor < ApplicationRecord
+  #     acts_as_messager notifications: false, blockable: false, streams: false
+  #   end
+  #
+  #   conversation.typing!(by: visitor)             # from your own endpoint
+  #   conversation.participant_for(visitor).read!
+  #   seat.reseat!(user, messages: true)            # when the visitor signs up
 
   # ==========================================================================
   # CONTROLLER INTEGRATION
@@ -136,6 +149,45 @@ Chats.configure do |config|
   #
   # Locking gates SENDING only: the thread stays readable and the composer
   # is replaced by the notice (see the `locked_composer` slot below).
+
+  # ==========================================================================
+  # MULTI-TENANCY — opt-in: one app, many organizations
+  # ==========================================================================
+  #
+  # Leave this alone in a single-tenant app: with no resolver nothing is
+  # scoped, no column is read, and no query changes.
+  #
+  # With one (after `rails generate chats:tenancy && rails db:migrate`),
+  # every conversation is stamped with the tenant in force, its messages
+  # inherit it, and everything chats reads — chat_with, the inbox, unread
+  # counts, the engine's screens, the streams — stays inside it. The same
+  # two people have one thread PER tenant. Any record can be the tenant:
+  #
+  # config.tenant = -> { Current.organization }
+  #
+  # How to BECOME a tenant for a block, for code that runs where the
+  # resolver has nothing to read (chats' broadcast jobs, Chats.with_tenant,
+  # a job that includes Chats::TenantJob). Set it when the resolver reads a
+  # Current attribute or when row-level security compares a session variable:
+  #
+  # config.around_tenant = ->(tenant, work) { Current.set(organization: tenant) { work.call } }
+  #
+  # A messager or a chat subject that belongs to ONE tenant says so, and is
+  # refused a seat in any other (a model that doesn't is global: your User
+  # who is a customer of two organizations):
+  #
+  #   class Visitor < ApplicationRecord
+  #     acts_as_messager notifications: false, blockable: false, streams: false
+  #     def chat_tenant = organization
+  #   end
+  #
+  # Outside a request:
+  #
+  #   Chats.with_tenant(organization) { desk.message!(visitor, "On it!") }
+  #   Chats.without_tenant { Chats::Conversation.count }   # staff tools, backfills
+  #
+  # The README's "Multi-tenancy" has the row-level security policies, and
+  # docs/tenancy.md how to turn this on in an app that already has rows.
 
   # ==========================================================================
   # TRUST & SAFETY — snap onto the `moderate` gem (or anything else)

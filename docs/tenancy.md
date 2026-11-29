@@ -1,0 +1,129 @@
+# Upgrading: guests, and turning multi-tenancy on in an app that already has conversations
+
+What the release after 0.7.2 asks of an existing install, in the order you would do it. The reference is the
+README ([Guests](../README.md#-guests-messagers-without-an-account),
+[Multi-tenancy](../README.md#-multi-tenancy)); this is the walk-through.
+
+## If you only bump the gem
+
+Nothing to migrate, nothing to configure. `chats:upgrade` writes no new migration. Two behaviours change on
+their own, neither visible with the bundled views:
+
+- The engine's typing endpoint goes through `Conversation#typing!`, which lets one broadcast through per typist
+  and conversation every 2 seconds. The bundled composer pings every 2.5, so it never notices; a client of your
+  own that pings faster now produces one broadcast per window, not one per ping.
+- A message created with a `created_at` of its own (`message!(…, at:)`, or `messages.create!(created_at: …)` in
+  an importer) becomes the conversation's last message only if it is the newest. Before, the last one *inserted*
+  won, and an importer had to call `recompute_last_message!` itself. That call is now redundant, and harmless.
+
+What you can delete:
+
+- `conversation.messages.create!(sender: …, metadata: …)` written only because `message!` took no metadata:
+  `sender.message!(conversation, body, metadata: …, at: …)` is the same message, through the public API.
+- A read horizon kept outside the gem because `Participant#read!` broadcast to an inbox your reader doesn't
+  have: declare the reader `acts_as_messager streams: false` (a guest), or pass `read!(broadcast: false)`.
+- A typing endpoint that called `Chats::Broadcasts.typing` directly: `conversation.typing!(by: messager)` checks
+  the feature flag and the typist's seat, and throttles.
+
+## Turning multi-tenancy on
+
+Tenancy is opt-in, and each step below is safe to deploy on its own.
+
+### 1. Add the columns
+
+```bash
+rails generate chats:tenancy
+rails db:migrate
+```
+
+A nullable polymorphic `tenant` on `chats_conversations` and `chats_messages`, with an index on each. Nothing
+reads them yet: until `config.tenant` is set the gem behaves exactly as before, on a schema with the columns or
+without. `tenant_id` takes your app's configured key type; if your tenant model's key is of another type, edit
+`type:` in the migration first. On a large `chats_messages`, build its index concurrently (the migration says
+how).
+
+### 2. Decide who belongs to a tenant
+
+- Your tenant: any record (`Organization`, `Account`, `Workspace`).
+- Messagers and subjects that are one tenant's answer `chat_tenant` (a widget visitor, a per-organization desk,
+  a ticket). Ones that are global (a `User` who can be a customer of several organizations) don't, and their
+  conversations are kept apart per tenant.
+
+### 3. Move the rows you already have
+
+Every existing conversation has no tenant. That is a partition of its own: once tenancy is on, those rows are
+visible only where the resolver answers nil. Move each to its tenant *before* turning the resolver on for your
+users. The method needs the columns, not the resolver; it reads across tenants, so run it inside
+`Chats.without_tenant`, which is a plain `yield` while tenancy is off:
+
+```ruby
+# lib/tasks/chats_tenancy.rake, a one-off job, or a data migration
+Chats.without_tenant do
+  Chats::Conversation.where(tenant_id: nil).find_each do |conversation|
+    organization = organization_of(conversation)   # yours: from its subject, its desk, its participants
+    next if organization.nil?                      # leave it untenanted, decide later
+
+    conversation.move_to_tenant!(organization)
+  rescue Chats::NotAllowedError => e               # TenantError included
+    Rails.logger.warn("chats tenancy: conversation #{conversation.id} not moved: #{e.message}")
+  end
+end
+```
+
+`move_to_tenant!` is one transaction per conversation: its two columns, every message's, and, for a direct
+thread, its identity (`direct_key` carries the tenant, which is what gives the same pair a thread per tenant).
+It refuses, moving nothing, when a participant belongs to another tenant (`Chats::TenantError`) or when the pair
+already has a direct thread in the target tenant (`Chats::NotAllowedError`): merge or keep those by hand. It is
+idempotent, and `move_to_tenant!(nil)` is its inverse.
+
+How to find `organization_of` depends on your data: a conversation *about* a record (`conversation.subject`)
+usually knows; a product gem's row that points at the conversation (a support ticket, through its desk) does;
+failing those, a tenant-bound participant (`participant.messager.chat_tenant`).
+
+### 4. Turn the resolver on
+
+```ruby
+# config/initializers/chats.rb
+config.tenant = -> { Current.organization }
+config.around_tenant = ->(tenant, work) { Current.set(organization: tenant) { work.call } }   # if the resolver reads Current
+```
+
+From this deploy on, new conversations are stamped, reads are scoped, a direct thread is per tenant, and the
+per-messager streams are named per tenant. Check:
+
+- **Requests** have a tenant by the time chats' controllers run (they inherit from yours, so whatever sets
+  `Current.organization` for your own screens sets it for the inbox).
+- **Jobs of yours** that take a chats record `include Chats::TenantJob`; code in a console, a rake task or an
+  importer wraps in `Chats.with_tenant(organization) { … }`. Staff tools that list across organizations wrap in
+  `Chats.without_tenant { … }`, behind your staff authorization.
+- **Views you ejected** subscribe through `Chats.stream_for`:
+  `turbo_stream_from(*Chats.stream_for(chats_current_messager, :chats_inbox))` in the inbox,
+  `…(viewer, :chats_dock)` in the dock. `chats_unread_badge` does it for you.
+- **A `can_message` that only compared organizations** can go: `chat_tenant` is that check, enforced beside
+  blocking. Keep it for what is policy *within* a tenant.
+
+If the resolver is set and the migration hasn't run, the first chats query raises `Chats::ConfigurationError`
+naming the generator, not a missing-attribute error.
+
+### 5. Row-level security (optional, PostgreSQL)
+
+The README has the four policies. Order matters: the rows with no tenant are invisible under them, so finish
+step 3 first, make `config.around_tenant` set the session variable the policies compare, and remember that a
+superuser and the tables' owner bypass policies (`FORCE ROW LEVEL SECURITY` covers the owner).
+
+### Rolling back
+
+Set `config.tenant = nil` and everything reads as before, tenant columns ignored. One thing does not undo
+itself: a direct thread created or moved under tenancy has the tenant in its `direct_key`, so with tenancy off
+`chat_with` would open a new thread for that pair instead of finding it. `move_to_tenant!(nil)` over the
+tenanted conversations restores the plain keys (and fails, moving nothing, for a pair that has a thread in two
+tenants: which of the two is "the" thread is yours to decide). Rolling the migration back drops the four columns
+and two indexes; it never touches a row.
+
+## Product gems on chats
+
+A gem that builds on chats (support_desk) needs no change to keep working: every method here is additive, and
+`Chats.with_tenant` / `Chats.without_tenant` are plain yields in an app without tenancy, so a product gem can
+call them unconditionally. To take part in a host's tenancy it only has to say which tenant its messagers and
+subjects belong to (`chat_tenant` on its desk and its ticket), and include `Chats::TenantJob` in the jobs that
+take chats records.

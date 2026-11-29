@@ -9,7 +9,8 @@
 #
 # Every row you already have stays as it is, with NO tenant: it belongs to
 # the untenanted partition (what `config.tenant` returning nil sees) until
-# you move it — Chats::Conversation#move_to_tenant!, in docs/tenancy.md.
+# you move it: Chats::Conversation#move_to_tenant! (the README's
+# "Multi-tenancy" and docs/tenancy.md in the repository walk through it).
 #
 # `tenant_id` takes the key type your app generates models with (uuid or
 # bigint), like every other reference in chats. If your tenant model's key

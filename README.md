@@ -11,7 +11,7 @@ It's **Hotwire-native**: messages stream live over Turbo Streams + Action Cable,
 
 Every consumer app eventually needs DMs, and everyone rebuilds the same conversation/participant/message schema, the same Action Cable plumbing, and the same "report this message, block this user" story. `chats` is that whole rebuild, done once, done right.
 
-**Contents:** [Example](#-example) · [Quickstart](#quickstart) · [Data model](#-the-data-model) · [The macros](#-the-macros) · [Real-time](#-real-time-the-hotwire-way) · [Trust & Safety](#%EF%B8%8F-trust--safety-snaps-onto-the-moderate-gem) · [Events](#-events-subscribe-to-the-domain-moments) · [Headless messagers](#-headless-messagers-desks-bots-storefronts) · [Official accounts](#-official-accounts-the-verified-badge) · [Grouped inbox](#%EF%B8%8F-grouped-inbox-rows) · [Locked conversations](#-locked-conversations) · [Signed messages](#%EF%B8%8F-signed-messages) · [Action buttons](#-action-buttons) · [View slots](#-view-slots) · [Two panes](#-two-panes) · [Messaging dock](#-messaging-dock) · [Profile links](#-profile-links) · [Theming](#-make-it-yours) · [Configuration reference](#configuration-reference) · [The full Ruby API](#-the-full-ruby-api) · [View helpers](#-view-helpers) · [Errors](#errors) · [Locales](#locales) · [Upgrading](#upgrading) · [Testing](#testing)
+**Contents:** [Example](#-example) · [Quickstart](#quickstart) · [Data model](#-the-data-model) · [The macros](#-the-macros) · [Real-time](#-real-time-the-hotwire-way) · [Trust & Safety](#%EF%B8%8F-trust--safety-snaps-onto-the-moderate-gem) · [Events](#-events-subscribe-to-the-domain-moments) · [Headless messagers](#-headless-messagers-desks-bots-storefronts) · [Guests](#-guests-messagers-without-an-account) · [Metadata & history](#-metadata-and-imported-history) · [Multi-tenancy](#-multi-tenancy) · [Official accounts](#-official-accounts-the-verified-badge) · [Grouped inbox](#%EF%B8%8F-grouped-inbox-rows) · [Locked conversations](#-locked-conversations) · [Signed messages](#%EF%B8%8F-signed-messages) · [Action buttons](#-action-buttons) · [View slots](#-view-slots) · [Two panes](#-two-panes) · [Messaging dock](#-messaging-dock) · [Profile links](#-profile-links) · [Theming](#-make-it-yours) · [Configuration reference](#configuration-reference) · [The full Ruby API](#-the-full-ruby-api) · [View helpers](#-view-helpers) · [Errors](#errors) · [Locales](#locales) · [Upgrading](#upgrading) · [Testing](#testing)
 
 ## 👨‍💻 Example
 
@@ -92,9 +92,9 @@ Or give every page LinkedIn-style floating chat windows with one line in your la
 
 ## What `chats` does (and doesn't) do
 
-**Does:** direct 1:1 threads, group conversations, image (or any) attachments via ActiveStorage, emoji reactions, read receipts ("Seen"), unread counts and live badges, typing indicators, message editing, soft deletion (WhatsApp-style tombstones), system messages your app posts into threads, action buttons under messages ("Pay now", "Join my room"), a LinkedIn-style messaging dock of floating chat windows, per-sender rate limiting, inbox search, infinite scroll-up pagination, optional encryption at rest, and small adapter seams for moderation + notifications.
+**Does:** direct 1:1 threads, group conversations, image (or any) attachments via ActiveStorage, emoji reactions, read receipts ("Seen"), unread counts and live badges, typing indicators, message editing, soft deletion (WhatsApp-style tombstones), system messages your app posts into threads, action buttons under messages ("Pay now", "Join my room"), a LinkedIn-style messaging dock of floating chat windows, per-sender rate limiting, inbox search, infinite scroll-up pagination, optional encryption at rest, guests (messagers with no account: the visitor of a chat widget), an opt-in tenant boundary for multi-tenant apps (ready for row-level security), and small adapter seams for moderation + notifications.
 
-**Doesn't:** chatbots/LLM agents, workspaces/tenancy, voice/video, public channels, federation. It's peer-to-peer (and group) human messaging — not a Slack clone, not a support-ticketing tool.
+**Doesn't:** chatbots/LLM agents, workspaces (it can keep your tenants apart — see [Multi-tenancy](#-multi-tenancy) — but your organizations, memberships and switcher are yours), voice/video, public channels, federation. It's peer-to-peer (and group) human messaging — not a Slack clone, not a support-ticketing tool.
 
 > [!NOTE]
 > **Want customer support?** Ticketing stays out of `chats` on purpose — queues, assignment and SLAs are not messaging. [`support_desk`](https://github.com/rameerez/support_desk) is the product gem that adds them ON TOP of this one: tickets that are real conversations, a support desk that sends while your staff sign, and a BYOUI agent console. It uses the seams below (headless messagers, subject locks, message authorship, grouped inbox rows), so you get the same threads, attachments and read state you already have.
@@ -142,7 +142,7 @@ Both conversation scopes are a single correlated `EXISTS` built from `Chats::Mes
 
 ## 🧩 The macros
 
-### `acts_as_messager(notifications: true, blockable: true, inbox: :default, group_path: nil, verified: false)`
+### `acts_as_messager(notifications: true, blockable: true, inbox: :default, group_path: nil, verified: false, streams: true)`
 
 Anyone (or anything) that can hold a seat in a conversation. Every option is a
 class-level fact the gem reads duck-typed, so an ordinary model behaves exactly
@@ -155,9 +155,13 @@ as before and nothing asks `is_a?(User)`:
 | `inbox:` | `:default` | `:grouped` folds every direct thread with this messager into ONE inbox row (`Chats::InboxGroup`) |
 | `group_path:` | `nil` | `->(viewer) { path }` — where a deep stack opens; default is chats' own filtered inbox |
 | `verified:` | `false` | the official-account badge wherever the name renders; refuses to coerce (`"false"` raises at boot) |
+| `streams:` | `true` | `false` for a messager with no chats screen of its own (a [guest](#-guests-messagers-without-an-account) in your widget, a bot): nothing is broadcast to its inbox, badge or dock streams, and `Chats.streams_for?(messager)` says so |
 
 Class predicates: `Klass.chat_notifications?`, `.chat_blockable?`, `.chat_inbox_mode`,
-`.chat_group_path`, `.chat_verified?`. Instance API below.
+`.chat_group_path`, `.chat_verified?`, `.chat_streams?`. Instance API below.
+
+A messager (or a chat subject) that belongs to one tenant of a [multi-tenant](#-multi-tenancy) app
+answers `chat_tenant`; one that doesn't is global.
 
 ### `acts_as_chat_subject`
 
@@ -184,7 +188,7 @@ All three are inert by default (the label falls back to the record's `to_s`, not
 - **The inbox** receives Turbo 8 page *refreshes* (morphing, scroll-preserving) instead of surgically patched rows: inbox rows are intensely per-viewer (unread badges, bold states, ordering), so each client re-requests and gets a correct, personalized render. Each refresh carries `method="morph" scroll="preserve"` itself, so it morphs whatever your layout's refresh meta says. A search keeps its query in the URL, so a refresh re-renders the same results, and the field you're typing in is never rewritten under you.
 - **Unread badges** get their own stream (`chats_unread_badge` helper) so any page can host a live badge without inheriting inbox refreshes.
 - **The messaging dock** has one more per-messager stream (`[messager, :chats_dock]`): its badges, and a signal naming the conversation that changed and whether its window may pop open. The signal only names a conversation the participant can see (blocks and `inbox_scope` applied). No polling, no channel of its own.
-- **Typing indicators** are a Turbo Stream *custom action* — ephemeral, nothing persisted, no Action Cable channel class, no connection identification requirements.
+- **Typing indicators** are a Turbo Stream *custom action* — ephemeral, nothing persisted, no Action Cable channel class, no connection identification requirements. `conversation.typing!(by: messager)` is the entry point, for the engine's endpoint and for yours (a [guest](#-guests-messagers-without-an-account) can't call the engine's): at most one broadcast per typist and conversation every 2 seconds.
 - **Cable down?** Everything still works request/response. Real-time is an enhancement, not a requirement.
 
 ### What happens when a broadcast is missed
@@ -360,6 +364,184 @@ end
 ```
 
 That's the whole point of the option: **your notifiers and views stop asking `is_a?(User)`**. The predicates are on the class (`SupportDesk.chat_notifications?`, `.chat_blockable?`, `.chat_inbox_mode`) and duck-typed everywhere the gem reads them, so an ordinary `acts_as_messager` model behaves exactly as it always did.
+
+## 👤 Guests: messagers without an account
+
+The visitor typing into your chat widget has no account, no name until they leave one, and no chats screen of their own: they talk through your endpoint and read through your widget. They are a messager all the same. `config.messager_class` only names the class the engine's own screens sign in; **any** model can hold a seat, so a guest is a model of yours that says what it lacks:
+
+```ruby
+class Visitor < ApplicationRecord
+  acts_as_messager notifications: false,   # never notified
+                   blockable:     false,   # no block/report affordances against it
+                   streams:       false    # no inbox, badge or dock for chats to broadcast to
+end
+
+visitor.message!(desk, "Hi, is anyone there?", metadata: { "via" => "widget" })
+desk.message!(visitor, "Yes!", author: lucia)
+visitor.chats                # the same API as anyone
+visitor.unread_chats_count
+```
+
+**What a guest must respond to: nothing.** Everything the gem shows of a messager has a fallback, so a table with an id is enough:
+
+| the gem asks for | a guest without it gets |
+|---|---|
+| a name: `display_name`, `name`, `full_name`, `username` or `email`, the first one it has (or your `config.messager_display_name`) | "Visitor 42": the model's human name and its id |
+| `avatar` (or your `config.messager_avatar`) | initials on a disc, never a broken image |
+| a profile (`config.messager_url`) | none: the name is plain text |
+| `to_global_id` | every ActiveRecord model has one: it is the bubble's sender key and part of a direct thread's identity |
+
+The inbox row, the thread, a group's member list, the dock and the moderation hooks (`reported_owner` is the guest; `moderate` keeps an owner only when it is a person) all take it as it is. Blocking is between two messagers of the same class, so a guest is never caught in a user's block; `config.blocked_messager_ids` is still called with whoever's inbox is being read, a guest's included, so a proc that assumes a `User` should answer `[]` for anything else.
+
+**From your own endpoint.** The guest can't call the engine's: nobody is signed in there. The three things a widget needs are plain Ruby:
+
+```ruby
+conversation.typing!(by: visitor)                 # "Visitor 42 is typing…" for whoever has the thread open
+conversation.participant_for(visitor).read!       # their read horizon, and "Seen" on the agent's side
+conversation.unread_count_for(visitor)            # what your widget's badge shows
+```
+
+`typing!` is the same entry point the engine's own endpoint uses: it asks `config.typing_indicators` and the typist's seat, and lets one broadcast through per typist and conversation every 2 seconds (the bundled composer pings every 2.5), so your endpoint can be hit as often as a keyboard is. It returns whether it broadcast. `read!` keeps the horizon in the gem, where "Seen", unread counts and `:conversation_read` already read it.
+
+**`streams: false`** is for a messager nobody will ever render an inbox, a badge or a dock for. A message to it and a read of its own then enqueue nothing for those three streams (an ordinary recipient costs a refresh job and two renders per message), while the conversation's stream, and so the agent's screen, gets everything. The events (`:unread_changed` included) still fire: they are your app's. Independently, `participant.read!(broadcast: false)` advances a horizon and says nothing on any stream, "Seen" included: for a read nobody is watching (an import, a backfill).
+
+**When a guest signs up**, their seats go to the user they became:
+
+```ruby
+visitor.chat_participations.each { |seat| seat.reseat!(user, messages: true) }
+visitor.destroy!
+```
+
+`reseat!` hands over the seat with its read horizon and role, and recomputes a direct thread's identity, so `user.chat_with(desk)` *is* that thread from then on. `messages: true` also hands over what the guest said and reacted to in that conversation: the lines become the user's (on their side of the thread, theirs to edit), which is what lets you delete the guest row afterwards. Without it the messages keep their sender, "what was said was said by whoever said it", which is right for an agent taking over a shared mailbox. A signature (`author:`) is never touched. It raises `Chats::NotAllowedError`, before anything moves, when the user already has a seat in that conversation or already has a direct thread with the same counterpart about the same subject: decide per seat what to do with the guest's.
+
+**Deleting a guest** destroys its seats and keeps what it said, senderless, like any deleted account: the other side still reads the thread, and a direct thread with nobody on the other side takes no more messages. To delete the conversations too, destroy them first (`visitor.chats.direct.destroy_all`).
+
+## 🧾 Metadata and imported history
+
+`metadata` is your bag on a message (a Hash, stored as JSON; the gem never reads it): where it came in through, the id it has in another system, what drafted it. `at:` is when it was said, for history you bring in with its own timestamps. Both are arguments of the two ways to send, so nothing needs `conversation.messages.create!`:
+
+```ruby
+alice.message!(bob, "see you there", metadata: { "via" => "email", "external_id" => mail.message_id }, at: mail.date)
+conversation.post_system_message!("Ticket opened", metadata: { "event" => "opened" }, at: ticket.created_at)
+message.metadata                                  # { "via" => "email", "external_id" => "<CAF…>" }
+```
+
+A message written into the past sorts where it was said, is unread only for those whose read horizon is older still, and becomes the conversation's last message only if it is the newest. It is validated, broadcast and announced (`:message_created`) like any other.
+
+## 🏢 Multi-tenancy
+
+One app, many organizations, and a customer who belongs to two of them. Out of the box `chats` knows nothing about that, and a single-tenant app never has to. Opt in with one migration and one line:
+
+```bash
+rails generate chats:tenancy && rails db:migrate
+```
+
+```ruby
+# config/initializers/chats.rb
+config.tenant = -> { Current.organization }   # any record. nil, the default, is no tenancy at all
+```
+
+From then on:
+
+- **A conversation is stamped** with the tenant in force when it is created, and **its messages inherit it**: a nullable polymorphic `tenant` (`tenant_type`, `tenant_id`) on `chats_conversations` and `chats_messages`.
+- **Everything reads inside the tenant.** `Chats::Conversation` and `Chats::Message` carry a default scope on it, so `chat_with`, `alice.chats`, the inbox, unread counts and badges, every engine endpoint (another tenant's conversation is the same 404 as one that doesn't exist) and your own `Chats::Message.where(…)` see that tenant's rows and no others.
+- **The same pair has one direct thread per tenant.** The tenant is part of a direct conversation's identity.
+- **The per-messager streams are per tenant** (`[tenant, messager, :chats_inbox]`, and the badge's and the dock's), and the jobs the broadcasts render in carry the tenant with them.
+- **Nothing crosses**: see below.
+
+"No tenant" is a partition like any other. Where the resolver answers nil, the conversations with no tenant are the visible ones, which is where every row you already had lives until [you move it](docs/tenancy.md).
+
+### A person in two tenants
+
+Your `User` is probably global: Alice is a customer of Acme and of Globex. Her conversations never merge. Inside Acme, `alice.chats`, `alice.unread_chats_count`, her inbox, her badge and her dock are Acme's; `alice.chat_with(desk)` finds or creates the Acme thread; the Globex thread with the very same desk is another conversation, not findable from here. Two tabs in two organizations are two sets of streams, so one's badge never lands on the other's page.
+
+### Who belongs to a tenant: `chat_tenant`
+
+A messager or a chat subject that is one tenant's says so, the way a subject says `chat_locked?`:
+
+```ruby
+class Visitor < ApplicationRecord
+  acts_as_messager notifications: false, blockable: false, streams: false
+  belongs_to :organization
+
+  def chat_tenant = organization
+end
+```
+
+It is then refused a seat anywhere else: `chat_with`, `message!`, a group, `add_participant!` and `reseat!` raise `Chats::TenantError` (a `Chats::NotAllowedError`, so one rescue covers both, and the engine answers it like any policy refusal). A model that doesn't answer, or answers nil, belongs to no tenant: it may converse in any, and its conversations are kept apart per tenant. That is the global `User` above.
+
+And at the write: a conversation loaded as one tenant is not written to as another (a record carried across a `with_tenant` block, a job that woke up in the wrong one). The message is invalid (`:wrong_tenant` on `:base`), so `message!` raises `ActiveRecord::RecordInvalid`.
+
+### How it relates to `can_message`
+
+The boundary sits beside block enforcement, underneath your policy: `Chats.can_message?(a, b)` is false for a blocked pair, then for a pair the boundary refuses, and only then asks `config.can_message`, which stays what it was: **your policy within a tenant** ("only people who share an accepted ride"). If your `can_message` existed only to keep organizations apart, `chat_tenant` replaces it.
+
+### Outside a request: jobs, consoles, importers
+
+```ruby
+Chats.with_tenant(organization) { desk.message!(visitor, "On it!") }   # run a block as a tenant
+Chats.without_tenant { Chats::Conversation.count }                     # every tenant: staff tools, backfills
+Chats.current_tenant                                                   # who is in force
+```
+
+If becoming a tenant takes more than chats knowing about it (your resolver reads a `Current` attribute, row-level security compares a session variable), say how, once:
+
+```ruby
+config.around_tenant = ->(tenant, work) { Current.set(organization: tenant) { work.call } }
+```
+
+Every `with_tenant` runs inside it, and so does every job chats' own broadcasts render in: each is enqueued as the tenant of the conversation it announces (whatever was in force when the write committed) and carries it to where it runs. A job of yours that takes a chats record does the same with one line:
+
+```ruby
+class ChatsUnreadEmailJob < ApplicationJob
+  include Chats::TenantJob     # the tenant in force at perform_later is back before the arguments are looked up
+
+  def perform(message) … end
+end
+```
+
+Without it, a job runs where no tenant is in force. GlobalID still finds the message (it looks records up unscoped), but everything read through it (`message.conversation`, a partial) is scoped to no tenant, and under row-level security the lookup itself returns nothing.
+
+### Row-level security (PostgreSQL)
+
+The default scope is the application's half: it makes the gem and your own code read the right rows, and `unscoped`, raw SQL or a forgotten join can still step around it. The database's half is a policy. Both tables carry the columns so that it needs no join:
+
+```sql
+ALTER TABLE chats_conversations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chats_conversations FORCE ROW LEVEL SECURITY;
+CREATE POLICY chats_conversations_tenant ON chats_conversations
+  USING (tenant_type = 'Organization' AND tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint)
+  WITH CHECK (tenant_type = 'Organization' AND tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint);
+
+ALTER TABLE chats_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chats_messages FORCE ROW LEVEL SECURITY;
+CREATE POLICY chats_messages_tenant ON chats_messages
+  USING (tenant_type = 'Organization' AND tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint)
+  WITH CHECK (tenant_type = 'Organization' AND tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint);
+
+-- Seats and reactions have no tenant of their own: they are visible when their conversation / message is.
+ALTER TABLE chats_participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chats_participants FORCE ROW LEVEL SECURITY;
+CREATE POLICY chats_participants_tenant ON chats_participants
+  USING (EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id))
+  WITH CHECK (EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id));
+
+ALTER TABLE chats_reactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chats_reactions FORCE ROW LEVEL SECURITY;
+CREATE POLICY chats_reactions_tenant ON chats_reactions
+  USING (EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id))
+  WITH CHECK (EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id));
+```
+
+Cast to your key's type (`::uuid`), name your own setting, and have `config.around_tenant` set it (`SELECT set_config('app.organization_id', …, true)` inside your transaction, or however your app already does). `NULLIF(…, '')` because a custom setting that was set once reads back as an empty string, not NULL, after it is reset. The gem's writes satisfy these as they are: a conversation is inserted already stamped, a message with its conversation's tenant, and seats and reactions only ever hang off rows the policy lets through. Remember that a superuser and the tables' owner bypass policies (`FORCE` covers the owner), and that under these policies the rows with no tenant are invisible to everyone: [move them](docs/tenancy.md) first. This is an example to adapt, not something the gem runs; nothing here requires PostgreSQL, and the suite applies exactly these policies on its PostgreSQL leg (`test/tenancy_rls_test.rb`).
+
+### What it doesn't do
+
+- **Seats and reactions carry no tenant.** They are reached through their conversation and message, which do (and the policies above read through them). `user.chat_participations` is the one association that lists a global user's seats in every tenant; `user.chats` and `user.chat_conversations` don't.
+- **It doesn't pick your tenant model or set your `Current`.** The resolver and `around_tenant` are yours.
+- **It doesn't re-key ids.** A conversation's id is as guessable as before; what changed is that another tenant's is a 404.
+- **Views you ejected** subscribe with the name they were ejected with. Under tenancy the three per-messager subscriptions must be `turbo_stream_from(*Chats.stream_for(messager, :chats_inbox))` (and `:chats_badge`, `:chats_dock`), as the bundled views now are. Without tenancy the two spellings are the same stream.
+- **Set `config.tenant` in the initializer**, not later: the scope is installed at boot (and on each reload), and only when a resolver is set, so an app without one keeps ActiveRecord's cached `find` and every query it had.
 
 ## ✅ Official accounts: the verified badge
 
@@ -822,6 +1004,10 @@ Chats.configure do |config|
   config.inbox_scope = ->(relation, viewer) { relation }
   config.inbox_layout = :split              # :split (two panes from 700px wide) | :stacked
 
+  # Multi-tenancy (opt-in; needs `rails g chats:tenancy`)
+  config.tenant = nil                       # -> { Current.organization }; nil ⇒ no tenancy, no column read
+  config.around_tenant = nil                # ->(tenant, work) { Current.set(organization: tenant) { work.call } }
+
   # Ecosystem seams (no-op defaults; chats runs standalone)
   config.blocked_messager_ids = ->(messager) { [] }
   config.notifier = ->(event, **payload) {}   # DEPRECATED — use Chats.on
@@ -852,6 +1038,7 @@ alice.unread_chats_count                      # conversations with unread messag
 alice.message!(bob, "hi", author: lucia)      # written by lucia, sent from alice's seat
 alice.message!(bob, "Let's play!",            # with one button under it
                action: { label: "Join my room", url: "/play/abcd" })
+alice.message!(bob, "hi", metadata: { "via" => "email" }, at: mail.date)  # your bag on it; when it was said
 Chats::Inbox.for(alice)                       # [Conversation | InboxGroup] + #unread_count
 Chats.verified?(desk)                         # official account? (acts_as_messager verified: true)
 
@@ -862,12 +1049,16 @@ conversation.counterpart_for(viewer)          # the other messager (nil for grou
 conversation.title_for(viewer)                # counterpart name / group title
 conversation.subject_label                    # "Madrid → Barcelona"
 conversation.unread_count_for(user)
-conversation.mark_read_by!(user)
+conversation.mark_read_by!(user)                # broadcast: false to say nothing on any stream
+conversation.typing!(by: user)                # "X is typing…", throttled; false when it didn't broadcast
 conversation.post_system_message!("Ride cancelled")
+conversation.post_system_message!("Ticket opened", metadata: { "event" => "opened" }, at: ticket.created_at)
 conversation.post_system_message!("Ride cancelled", action: { label: "Book another", url: "/rides/new" })
 conversation.add_participant!(user)           # idempotent, race-safe
 conversation.locked?                          # the SUBJECT decides (chat_locked?)
 conversation.locked_notice                    # why, in words
+conversation.tenant                           # the tenant it was created in (nil without tenancy)
+conversation.move_to_tenant!(organization)    # it, its messages and its identity (existing installs)
 
 # Messages
 message.edit!("fixed")                        # stamps edited_at
@@ -880,11 +1071,13 @@ Chats::Reaction.toggle!(message:, reactor:, emoji: "👍")
 
 # Participants (the per-member state)
 participant.read!                             # advance the read horizon
+participant.read!(broadcast: false)           # ...and say nothing on any stream (an import, a backfill)
 participant.mute! / participant.unmute!
 participant.leave!                            # groups
 participant.notifiable_for?(message)          # notification etiquette
 participant.should_notify? / participant.mark_notified!
 participant.reseat!(new_messager)             # hand the seat over, read horizon intact
+participant.reseat!(user, messages: true)     # ...and what the old messager said and reacted to here (a guest signing up)
 
 # Events
 Chats.on(:message_created) { |message| }      # also :conversation_created,
@@ -934,19 +1127,28 @@ group.title_for(viewer)  group.dom_id  group.with_sgid        # the signed token
 # Module-level
 Chats.display_name_for(messager)  Chats.avatar_for(messager)  Chats.messager_url_for(messager)
 Chats.message_signature_for(message)                         # "— Lucía G." or nil
-Chats.verified?(m)  Chats.notifications_for?(m)  Chats.blockable?(m)  Chats.grouped_inbox?(m)
+Chats.verified?(m)  Chats.notifications_for?(m)  Chats.blockable?(m)  Chats.grouped_inbox?(m)  Chats.streams_for?(m)
 Chats.blocked_ids_for(messager)  Chats.blocked_between?(a, b)  Chats.can_message?(sender, recipient)
 Chats.inbox_with_sgid(messager)                              # the token behind a stack's "see all"
 Chats.messager_key(messager)                                 # "User:42" — what bubbles carry to align own-vs-other
 Chats.messager_class?(klass)  Chats.chat_subject_class?(klass)
 Chats.on(event, key: nil) { … }  Chats.reset_subscribers!  Chats.reset!  Chats.deprecator
+
+# Multi-tenancy (all inert without config.tenant)
+Chats.current_tenant                                         # the tenant in force, or nil
+Chats.with_tenant(organization) { … }  Chats.without_tenant { … }
+Chats.stream_for(messager, :chats_badge)                     # [messager, name], or [tenant, messager, name]
+Chats::TenantJob                                             # include it: a job runs as the tenant it was enqueued in
+Chats::Tenancy.enabled?  Chats::Tenancy.admits?(record)      # is there a resolver / may this record converse here
 ```
 
 Errors are namespaced and meaningful, all under `Chats::Error`:
 `Chats::BlockedError` (a blocked pair opening or sending), `Chats::NotAllowedError`
 (`can_message` / `can_create_group` said no, groups disabled, a reseat that would
-collide) and its subclass `Chats::LockedError` (any non-system write into a
-locked conversation), `Chats::ConfigurationError` (boot).
+collide) and its subclasses `Chats::LockedError` (any non-system write into a
+locked conversation) and `Chats::TenantError` (a messager or a subject of one
+tenant in a conversation of another), `Chats::ConfigurationError` (boot, and
+`config.tenant` without its columns).
 
 ## 🧰 View helpers
 
@@ -975,7 +1177,7 @@ All available in the bundled views **and** in your own templates:
 
 ## Errors
 
-See the end of [the full Ruby API](#-the-full-ruby-api): `Chats::Error` → `BlockedError`, `NotAllowedError` → `LockedError`, `ConfigurationError`.
+See the end of [the full Ruby API](#-the-full-ruby-api): `Chats::Error` → `BlockedError`, `NotAllowedError` → `LockedError` / `TenantError`, `ConfigurationError`.
 
 ## Locales
 
@@ -997,6 +1199,8 @@ rails generate chats:upgrade   # 0.2.0: message authorship columns · 0.4.0: the
 rails db:migrate
 ```
 
+The next release (see the [CHANGELOG](CHANGELOG.md)'s Unreleased) needs no migration and nothing to configure: [guests](#-guests-messagers-without-an-account), `metadata:` / `at:`, `typing!` and `read!(broadcast: false)` are there to be called. [Multi-tenancy](#-multi-tenancy) is opt-in and is the one part with a migration of its own, `rails generate chats:tenancy`, which neither `chats:install` nor `chats:upgrade` writes; [docs/tenancy.md](docs/tenancy.md) walks an existing install through it, rows that already exist included. Two things change on their own, neither visible with the bundled views: the engine's typing endpoint now drops a ping that arrives less than 2 seconds after the same typist's last one in that conversation (the bundled composer pings every 2.5), and a message created with a `created_at` of its own becomes the conversation's last message only if it is the newest.
+
 0.7.0 needs no migration and changes nothing by itself: the [tray](#the-tray-other-launchers-beside-the-bar) is the block you may now give `chats_dock`, and `:unread_changed` is a new event. If you ejected `chats/dock/_dock.html.erb`, re-eject it (or copy the tray's line and the `chats--tray:open` action) to use the tray. 0.6.0 needs no migration: the messaging page becomes [two panes](#-two-panes) on wide screens by itself; `config.inbox_layout = :stacked` keeps the separate pages. Views you ejected before 0.6 keep rendering as they are (the separate pages); the [CHANGELOG](CHANGELOG.md) lists the templates that changed. 0.5.1 needs no migration and nothing to configure: every live surface now [catches up](#what-happens-when-a-broadcast-is-missed) on missed broadcasts by itself. If you wrapped the inbox in a reconciler of your own, remove it; if you ejected the inbox, the thread or the message partial, read the 0.5.1 [CHANGELOG](CHANGELOG.md) entry. 0.5.0 needs no migration: the messaging dock is opt-in (`chats_dock`). A few things change on their own: a conversation with no messages is no longer listed (it used to show as a "No messages yet" row), a thread the host's policy no longer allows shows the notice in the composer's place, a Turbo hover prefetch no longer marks a thread read, and the thread body moved into `chats/conversations/_thread.html.erb`. Read the 0.5.0 [CHANGELOG](CHANGELOG.md) entry if you ejected `show.html.erb` or the unread badge. 0.4.0 needs that migration (one nullable JSON column, `chats_messages.action`) and nothing else: actions and the `composer_actions` slot are opt-in. The generator is guarded: it doesn't write the action migration where the column already exists (a fresh 0.4.0 install), and re-running it is harmless. Rolling that migration back keeps the column, because a migration must never drop a column it may not have added. If you ejected the composer, read the 0.4.0 [CHANGELOG](CHANGELOG.md) entry: its DOM changed shape. 0.3.x needs no migration and no new configuration: `verified: true` (0.3.0) and `Chats::SendRateLimited` (0.3.2) are opt-in. Nothing in 0.2.0 changes behaviour until you set an option.
 
 ## Database support
@@ -1012,7 +1216,10 @@ bundle exec rake test            # full suite
 bundle exec appraisal install    # then test across Rails versions:
 bundle exec appraisal rails-7.1 rake test
 bundle exec appraisal rails-8.1 rake test
+CHATS_TEST_TENANT=1 bundle exec rake test   # the same suite, run INSIDE a tenant (see Multi-tenancy)
 ```
+
+That last run is a lever, not a CI leg: with a tenant in force everything must behave as it does without one, and it does, except that the per-messager streams and the inbox-refresh marker are named per tenant, which the tests that subscribe to the single-tenant names (the broadcast tests) report as failures. [Multi-tenancy](#-multi-tenancy) has its own tests in both modes, and the row-level security ones run on the PostgreSQL leg.
 
 ## Development
 

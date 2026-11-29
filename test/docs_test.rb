@@ -88,4 +88,93 @@ class DocsTest < ActiveSupport::TestCase
                       "the README must name the events the deprecated hook still gets"
     end
   end
+
+  # --- Guests and tenants -----------------------------------------------------
+
+  test "the README's guest snippet is the dummy's Visitor, and what it promises of one holds" do
+    readme = File.read(README)
+    assert_includes readme, "## 👤 Guests: messagers without an account"
+
+    # The declaration the README shows is the one the suite's guest carries.
+    assert_equal({ notifications: false, blockable: false, streams: false },
+                 Visitor.chat_options.slice(:notifications, :blockable, :streams))
+
+    visitor = create_visitor
+    desk = create_desk(name: "Support")
+    conversation = visitor.message!(desk, "Hi, is anyone there?", metadata: { "via" => "widget" }).conversation
+
+    assert_equal "Visitor #{visitor.id}", Chats.display_name_for(visitor)
+    assert conversation.typing!(by: visitor)
+    assert_equal 0, conversation.participant_for(visitor).read!.unread_count
+    assert_equal 0, conversation.unread_count_for(visitor)
+
+    user = create_user(name: "Ana")
+    visitor.chat_participations.each { |seat| seat.reseat!(user, messages: true) }
+    visitor.reload.destroy!
+    assert_equal [user], conversation.messages.map(&:sender)
+    assert_equal conversation, user.chat_with(desk)
+  end
+
+  test "deleting a guest's conversations first, the way the README says, deletes them" do
+    visitor = create_visitor
+    visitor.message!(create_desk(name: "Support"), "hola")
+    assert_includes File.read(README), "visitor.chats.direct.destroy_all"
+
+    assert_difference -> { Chats::Conversation.count } => -1, -> { Chats::Message.count } => -1 do
+      visitor.chats.direct.destroy_all
+    end
+  end
+
+  test "every tenancy name the docs teach exists, in the README, the initializer and the upgrade note" do
+    readme = File.read(README)
+    initializer = File.read(INITIALIZER)
+    note = File.read(File.expand_path("../docs/tenancy.md", __dir__))
+
+    ["config.tenant = -> { Current.organization }",
+     "config.around_tenant = ->(tenant, work) { Current.set(organization: tenant) { work.call } }"].each do |line|
+      [readme, initializer, note].each { |source| assert_includes source, line }
+    end
+    ["rails generate chats:tenancy", "Chats.with_tenant(organization)", "Chats.without_tenant", "chat_tenant",
+     "Chats::TenantJob"].each do |name|
+      [readme, note].each { |source| assert_includes source, name }
+    end
+    assert_includes note, "move_to_tenant!"
+
+    %i[with_tenant without_tenant current_tenant stream_for streams_for?].each do |method|
+      assert_respond_to Chats, method
+    end
+    assert Chats::Configuration.new.respond_to?(:around_tenant=)
+    assert_equal Chats::Tenancy::Job, Chats::TenantJob
+    assert Chats::Conversation.method_defined?(:move_to_tenant!)
+    assert Chats::Conversation.method_defined?(:typing!)
+  end
+
+  test "the README's around_tenant lambda has the shape the gem calls" do
+    organization = create_organization
+    current = Struct.new(:organization).new
+    setter = lambda do |tenant, work|
+      previous = current.organization
+      current.organization = tenant
+      work.call
+    ensure
+      current.organization = previous
+    end
+    with_tenancy(nil)
+    Chats.config.tenant = -> { current.organization }
+    Chats.config.around_tenant = setter
+
+    assert_equal organization, Chats.with_tenant(organization) { Chats.config.tenant.call }
+    assert_nil current.organization
+  end
+
+  test "the row-level security policies the README shows are the ones the suite applies" do
+    readme = File.read(README).gsub("app.organization_id", "chats.tenant_id")
+    require_relative "tenancy_rls_test"
+
+    TenancyRlsTest::POLICIES.each do |table, rule|
+      assert_includes readme, "ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY;"
+      assert_includes readme, "ALTER TABLE #{table} FORCE ROW LEVEL SECURITY;"
+      assert_includes readme, "CREATE POLICY #{table}_tenant ON #{table}\n  USING (#{rule})\n  WITH CHECK (#{rule});"
+    end
+  end
 end

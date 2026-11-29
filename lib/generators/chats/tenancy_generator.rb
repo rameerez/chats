@@ -31,9 +31,10 @@ module Chats
         say "  2. Say who the tenant is, in config/initializers/chats.rb:"
         say "       config.tenant = -> { Current.organization }"
         say "       config.around_tenant = ->(tenant, work) { Current.set(organization: tenant) { work.call } }"
-        say "  3. Move the conversations you already have to their tenant (docs/tenancy.md):"
-        say "       conversation.move_to_tenant!(organization)"
-        say "  4. See the README's \"Multi-tenancy\" for row-level security and for jobs.\n", :green
+        say "  3. Move the conversations you already have to their tenant:"
+        say "       Chats.without_tenant { conversation.move_to_tenant!(organization) }"
+        say "  4. See the README's \"Multi-tenancy\" for jobs and row-level security, and"
+        say "     https://github.com/rameerez/chats/blob/main/docs/tenancy.md for the whole upgrade.\n", :green
       end
 
       private

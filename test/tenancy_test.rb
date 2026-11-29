@@ -339,6 +339,33 @@ class TenancyTest < ActiveSupport::TestCase
     assert_equal 1, @bob.unread_chats_count
   end
 
+  test "the rows are moved BEFORE the resolver is turned on: move_to_tenant! needs the columns, not tenancy" do
+    legacy = @alice.chat_with(@bob)
+    said = @alice.message!(legacy, "from before tenancy")
+
+    Chats.without_tenant { legacy.move_to_tenant!(@acme) } # a plain yield: tenancy is off
+
+    assert_equal @acme, legacy.reload.tenant
+    assert_equal @acme.id, said.reload.tenant_id
+    assert_includes legacy.direct_key, "tenant:"
+
+    with_tenancy(@acme)
+    assert_equal legacy, @alice.chat_with(@bob)
+    assert_equal [legacy], @bob.chats.to_a
+    assert_empty(Chats.with_tenant(@globex) { @bob.chats.to_a })
+  end
+
+  test "a refused move leaves a caller's own transaction usable" do
+    legacy = @alice.chat_with(@bob)
+    with_tenancy(@acme)
+    @alice.chat_with(@bob)
+
+    Chats::Conversation.transaction do
+      Chats.without_tenant { assert_raises(Chats::NotAllowedError) { legacy.move_to_tenant!(@acme) } }
+      assert_equal 2, Chats.without_tenant { Chats::Conversation.count }, "still able to query"
+    end
+  end
+
   test "move_to_tenant! refuses a move that would collide or cross" do
     legacy = @alice.chat_with(@bob)
     theirs = create_visitor(organization: @globex)
