@@ -202,6 +202,7 @@ module Chats
       where("chats_messages.updated_at > ?", time).where("chats_messages.created_at <= ?", time)
     }
 
+    before_validation :note_given_timestamp, on: :create
     before_validation :inherit_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
 
     validates :kind, inclusion: { in: KINDS }
@@ -589,8 +590,21 @@ module Chats
       end
     end
 
+    # A message created with a timestamp of its own (`message!(…, at:)`, an
+    # importer's `created_at:`) may be older than what the conversation
+    # already holds: it becomes the last message only if it is the newest,
+    # so the pointer is recomputed rather than moved to it. Every other
+    # message is the newest by construction.
     def register_on_conversation
+      return conversation.recompute_last_message! if @created_at_given
+
       conversation.register_last_message!(self)
+    end
+
+    # Asked before ActiveRecord stamps the row (timestamps are set after
+    # validation), which is the only moment "given" and "defaulted" differ.
+    def note_given_timestamp
+      @created_at_given = created_at.present?
     end
 
     def heal_conversation_pointers

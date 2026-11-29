@@ -201,10 +201,11 @@ module Chats
       def install!
         MODELS.each do |name|
           model = name.constantize
-          next if scoped_models.include?(model)
+          next if installed_scopes.key?(model)
 
-          model.default_scope { Chats::Tenancy.scope(self) }
-          scoped_models << model
+          # `default_scope` is a private macro; this is the model declaring it.
+          model.instance_exec { default_scope { Chats::Tenancy.scope(self) } }
+          installed_scopes[model] = model.default_scopes.last
         end
 
         BROADCAST_JOBS.each do |name|
@@ -217,12 +218,10 @@ module Chats
       # Take the default scope back off (the test suite's teardown: a model
       # with any default scope skips ActiveRecord's cached `find`).
       def uninstall! # :nodoc:
-        scoped_models.each do |model|
-          model.default_scopes = model.default_scopes.reject do |default|
-            default.scope.respond_to?(:source_location) && default.scope.source_location&.first == __FILE__
-          end
+        installed_scopes.each do |model, installed|
+          model.default_scopes = model.default_scopes.reject { |default| default.equal?(installed) }
         end
-        scoped_models.clear
+        installed_scopes.clear
         self
       end
 
@@ -267,8 +266,10 @@ module Chats
         result
       end
 
-      def scoped_models
-        @scoped_models ||= []
+      # { model => the default scope this module put on it }, compared by
+      # identity so a reloaded class (a new object) is scoped afresh.
+      def installed_scopes
+        @installed_scopes ||= {}.compare_by_identity
       end
     end
 

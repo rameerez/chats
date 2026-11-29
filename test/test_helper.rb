@@ -38,6 +38,7 @@ module ActiveSupport
       Chats.register_messager(User)
       Chats.register_messager(Desk)
       Chats.register_messager(Shop)
+      Chats.register_messager(Visitor)
       Chats.register_chat_subject(Listing)
       # The gem's own deprecator would otherwise print on every test that
       # exercises the deprecated `config.notifier`. `assert_deprecated`
@@ -47,9 +48,17 @@ module ActiveSupport
       # (Chats::Broadcasts.refresh_inbox_of): one left by the last test
       # would swallow this one's refresh.
       Rails.cache.clear
+      # CHATS_TEST_TENANT=1 runs the whole suite INSIDE a tenant: every
+      # conversation stamped, every read scoped, every stream named per
+      # tenant. What a multi-tenant host sees from within one organization
+      # must be what a single-tenant app sees.
+      with_tenancy(create_organization(name: "Suite tenant")) if ENV["CHATS_TEST_TENANT"]
     end
 
     teardown do
+      # A test that turned tenancy on (`with_tenancy`) leaves the models as
+      # every other test expects them: no default scope at all.
+      Chats::Tenancy.uninstall!
       Chats.reset!
     end
 
@@ -72,6 +81,28 @@ module ActiveSupport
     # but notifiable, blockable and one inbox row per thread.
     def create_shop(name: "Tienda Oficial", **attributes)
       Shop.create!(name: name, **attributes)
+    end
+
+    # A GUEST messager (not `config.messager_class`, headless, no streams).
+    def create_visitor(**attributes)
+      Visitor.create!(**attributes)
+    end
+
+    # A tenant, for the tenancy tests.
+    def create_organization(name: "Org #{SecureRandom.hex(3)}", **attributes)
+      Organization.create!(name: name, **attributes)
+    end
+
+    # Turn multi-tenancy on the way a host does (`config.tenant`, then the
+    # engine's to_prepare installs the scope), resolving to whatever
+    # `self.current_organization` is at the time: assign it, or wrap in
+    # `Chats.with_tenant`. Teardown takes the scope back off.
+    attr_accessor :current_organization
+
+    def with_tenancy(organization = nil)
+      self.current_organization = organization
+      Chats.config.tenant = -> { current_organization }
+      Chats::Tenancy.install!
     end
 
     # Every SQL statement ActiveRecord runs while the block runs.

@@ -506,13 +506,7 @@ module Chats
     # `update_columns` on purpose: no validations/callbacks/broadcast loops —
     # this is bookkeeping, not domain change. updated_at is bumped manually
     # so fragment caches keyed on the conversation still invalidate.
-    #
-    # A message written into the PAST (`message!(…, at:)`, an import) only
-    # becomes the last one if it is: the pointer is recomputed, never moved
-    # back to it.
     def register_last_message!(message) # :nodoc:
-      return recompute_last_message! if last_message_at && message.created_at < last_message_at
-
       update_columns(
         last_message_at: message.created_at,
         last_message_id: message.id,
