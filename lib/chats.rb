@@ -7,6 +7,7 @@ require_relative "chats/version"
 require_relative "chats/errors"
 require_relative "chats/configuration"
 require_relative "chats/subscribers"
+require_relative "chats/tenancy"
 require_relative "chats/send_rate_limited"
 require_relative "chats/macros"
 
@@ -128,10 +129,47 @@ module Chats
     # Host policy on top of (never instead of) block enforcement. The blocked
     # check is hardcoded in the models so a host overriding `can_message`
     # cannot accidentally disable Trust & Safety guarantees.
+    #
+    # The tenant boundary sits beside the block check, for the same reason:
+    # a pair that belongs to two different tenants (Chats::Tenancy.admits?)
+    # is never asked about. `can_message` stays what it was: your policy
+    # WITHIN a tenant.
     def can_message?(sender, recipient)
       return false if blocked_between?(sender, recipient)
+      return false unless Tenancy.admits?(sender) && Tenancy.admits?(recipient)
 
       config.can_message.call(sender, recipient)
+    end
+
+    # --- Multi-tenancy (opt-in, see Chats::Tenancy) ---------------------------
+
+    # The tenant in force: `config.tenant`'s answer, or the one a
+    # `with_tenant` block set. nil without tenancy, and where there is none.
+    def current_tenant
+      Tenancy.current
+    end
+
+    # Run the block as +tenant+: what a job, a console or an importer wraps
+    # its chats calls in. A plain yield without `config.tenant`.
+    #
+    #   Chats.with_tenant(organization) { desk.message!(visitor, "On it!") }
+    def with_tenant(tenant, &)
+      Tenancy.with(tenant, &)
+    end
+
+    # Run the block across every tenant (no scope): staff tools, backfills.
+    def without_tenant(&)
+      Tenancy.without(&)
+    end
+
+    # What a per-messager stream is called (`:chats_inbox`, `:chats_badge`,
+    # `:chats_dock`): `[messager, name]`, and `[tenant, messager, name]`
+    # where there is a tenant, so a person who is in two tenants never gets
+    # one's badge on the other's page. For a host's own
+    # `turbo_stream_from(*Chats.stream_for(current_user, :chats_badge))`.
+    def stream_for(messager, name)
+      tenant = current_tenant
+      tenant ? [tenant, messager, name] : [messager, name]
     end
 
     # --- Events ---------------------------------------------------------------
@@ -226,6 +264,14 @@ module Chats
     # Defaults to false: nothing is verified until a model says so.
     def verified?(messager)
       messager_option(messager, :chat_verified?, default: false)
+    end
+
+    # Whether +messager+ has per-messager streams at all (its inbox, its
+    # badge, its dock). False for `acts_as_messager streams: false`: a guest
+    # in a widget, a bot. The gem then skips the three broadcasts nobody
+    # would receive; the conversation's own stream is not affected.
+    def streams_for?(messager)
+      messager_option(messager, :chat_streams?)
     end
 
     # The polymorphic type names of every registered messager class that

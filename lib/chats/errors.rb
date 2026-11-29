@@ -18,6 +18,15 @@ module Chats
   # `config.groups = false`) forbids the attempted action.
   class NotAllowedError < Error; end
 
+  # Raised when something would cross the tenant boundary (see
+  # Chats::Tenancy): a messager or a subject that belongs to one tenant in a
+  # conversation of another, a send into a conversation of a tenant that is
+  # not the one in force. A subclass of NotAllowedError on purpose: to the
+  # sender it is one more "you can't message this person", and a host that
+  # rescues NotAllowedError keeps working. Never raised without
+  # `config.tenant`.
+  class TenantError < NotAllowedError; end
+
   # Raised when a conversation's SUBJECT has locked it (see
   # Chats::ChatSubject#chat_locked?) and something tries to write to it
   # anyway — send, edit, delete, react. A subclass of NotAllowedError on

@@ -55,6 +55,10 @@ module Chats
     # ("— Lucía G."). Optional, and nil for every ordinary message.
     belongs_to :author, polymorphic: true, optional: true
     belongs_to :reply_to, class_name: "Chats::Message", optional: true
+    # The conversation's tenant, copied onto each message (see
+    # Chats::Tenancy) so the hottest table can be scoped, indexed and put
+    # behind row-level security without a join. Never set by hand.
+    belongs_to :tenant, polymorphic: true, optional: true
 
     has_many :reactions,
              class_name: "Chats::Reaction",
@@ -118,7 +122,7 @@ module Chats
 
       ranking = "ROW_NUMBER() OVER (PARTITION BY chats_messages.conversation_id " \
                 "ORDER BY chats_messages.created_at DESC, chats_messages.id DESC) AS human_rank"
-      ranked = Chats::Message.unscoped.human.where(conversation_id: ids)
+      ranked = Chats::Tenancy.scoped(Chats::Message.unscoped.human).where(conversation_id: ids)
                              .select(Arel.sql("chats_messages.id"), Arel.sql(ranking))
       newest = Chats::Message.unscoped.from(ranked, :ranked_messages)
                              .where(Arel.sql("ranked_messages.human_rank = 1"))
@@ -198,6 +202,8 @@ module Chats
       where("chats_messages.updated_at > ?", time).where("chats_messages.created_at <= ?", time)
     }
 
+    before_validation :inherit_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
+
     validates :kind, inclusion: { in: KINDS }
     validates :body, presence: true, if: :system?
     validate :sender_required_for_text_messages, on: :create
@@ -205,6 +211,7 @@ module Chats
     validate :body_must_fit_length_limit
     validate :sender_must_be_active_participant, on: :create
     validate :conversation_must_not_be_locked, on: :create
+    validate :conversation_must_be_in_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
     validate :author_must_be_persisted
     # Checked at the write that SETS it, not on every save: an edit must
     # never fail over an action nobody touched.
@@ -475,6 +482,27 @@ module Chats
       elsif !Chats.config.can_message.call(sender, other)
         errors.add(:base, :not_allowed)
       end
+    end
+
+    # A message is its conversation's tenant's (the columns are copied, so
+    # row-level security can read them off the row).
+    def inherit_tenant
+      return if conversation.nil?
+
+      Chats::Tenancy.ensure_columns!(self.class)
+      Chats::Tenancy.ensure_columns!(conversation.class)
+      self.tenant_type = conversation.tenant_type
+      self.tenant_id = conversation.tenant_id
+    end
+
+    # The boundary at the WRITE: a conversation found as one tenant is not
+    # written to as another (a record carried across a `with_tenant` block,
+    # a job that woke up in the wrong one). Not asked inside
+    # `Chats.without_tenant`.
+    def conversation_must_be_in_tenant
+      return if conversation.nil? || Chats::Tenancy.current?(conversation)
+
+      errors.add(:base, :wrong_tenant)
     end
 
     # Authorship is a signature, not a conversation seat. A host may keep

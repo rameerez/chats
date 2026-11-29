@@ -31,12 +31,20 @@ module Chats
     KINDS = %w[direct group].freeze
     TITLE_MAX_LENGTH = 120
     EPOCH = Time.utc(1970).freeze
+    # The least time between two typing broadcasts for one typist in one
+    # conversation (see #typing!).
+    TYPING_INTERVAL = 2.seconds
 
     belongs_to :subject, polymorphic: true, optional: true
     # No DB foreign key on last_message_id (see migration): a circular
     # conversations<->messages FK pair makes deletes order-dependent. The
     # association is best-effort denormalization, never authority.
     belongs_to :last_message, class_name: "Chats::Message", optional: true
+    # The tenant this conversation belongs to (see Chats::Tenancy): stamped
+    # at creation from `config.tenant`, nil without one. The columns exist
+    # only where `rails g chats:tenancy` added them; declaring the
+    # association costs an install without them nothing.
+    belongs_to :tenant, polymorphic: true, optional: true
 
     has_many :participants,
              class_name: "Chats::Participant",
@@ -149,6 +157,7 @@ module Chats
     # mechanism. https://api.rubyonrails.org/classes/ActiveRecord/Relation.html#method-i-create_or_find_by
     validate :groups_must_be_enabled, if: :group?
 
+    before_validation :stamp_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
     after_create_commit -> { Chats.notify(:conversation_created, conversation: self) }
 
     # --- Finding & creating ---------------------------------------------------
@@ -156,6 +165,10 @@ module Chats
     class << self
       # The direct conversation between +a+ and +b+ (about +subject+, when
       # given), or nil. Read-only twin of `.direct_between!`.
+      #
+      # Under tenancy, the one in the tenant in force: the same pair has a
+      # thread per tenant (the key carries it), and no other tenant's is
+      # ever returned.
       def direct_between(a, b, about: nil)
         find_by(direct_key: direct_key_for([a, b], subject: about))
       end
@@ -164,10 +177,14 @@ module Chats
       # race-safely (see class comment). Raises:
       #   Chats::BlockedError    if the pair is blocked (either direction)
       #   Chats::NotAllowedError if the host `can_message` policy says no
+      #   Chats::TenantError     if either one, or the subject, belongs to
+      #                          another tenant (only with `config.tenant`)
       def direct_between!(a, b, about: nil)
         raise ArgumentError, "both participants are required" if a.nil? || b.nil?
         raise ArgumentError, "can't open a conversation with yourself" if a == b
         raise Chats::BlockedError, "messagers are blocked" if Chats.blocked_between?(a, b)
+
+        Chats::Tenancy.refuse_foreign!(a, b, about)
         raise Chats::NotAllowedError, "policy forbids messaging" unless Chats.can_message?(a, b)
 
         transaction do
@@ -196,6 +213,8 @@ module Chats
         others = Array(others) - [creator]
         raise ArgumentError, "a group needs at least 2 other participants" if others.size < 2
 
+        Chats::Tenancy.refuse_foreign!(creator, others, about)
+
         transaction do
           created = create!(kind: "group", title: title, subject: about)
           created.add_participant!(creator, role: "owner")
@@ -207,9 +226,16 @@ module Chats
       # Deterministic identity for a direct pair (+ optional subject).
       # GlobalID params already encode class + id, so "User 4" and
       # "Organization 4" can never collide. Sorting makes it order-independent.
-      def direct_key_for(pair, subject: nil)
+      #
+      # The tenant is part of the identity too (the one in force, unless
+      # another is given): the unique index is one for the whole table, and
+      # a person who is a customer of two organizations has a thread with
+      # each, never one thread both can read. No tenant, no suffix: the key
+      # of an install without tenancy is the one it always was.
+      def direct_key_for(pair, subject: nil, tenant: Chats.current_tenant)
         key = pair.map { |messager| Chats.messager_key(messager) }.sort.join("|")
         key += "|about:#{subject.to_global_id.to_param}" if subject
+        key += "|tenant:#{tenant.to_global_id.to_param}" if tenant
         key
       end
 
@@ -234,7 +260,7 @@ module Chats
       # which cannot reach a private class method.
       def human_messages_exist # :nodoc:
         messages = Chats::Message.arel_table
-        Chats::Message.unscoped.human
+        Chats::Tenancy.scoped(Chats::Message.unscoped.human)
                       .where(messages[:conversation_id].eq(arel_table[:id]))
                       .select(Arel.sql("1"))
                       .arel.exists
@@ -334,7 +360,12 @@ module Chats
     # Idempotent, race-safe membership. Re-adding someone who left re-joins
     # them (their read state survives — by design, so history isn't re-marked
     # unread).
+    #
+    # Under tenancy, a messager that belongs to another tenant
+    # (`chat_tenant`) is refused: Chats::TenantError.
     def add_participant!(messager, role: "member")
+      Chats::Tenancy.refuse_foreign!(messager, key: Chats::Tenancy.key_of(self))
+
       participant = participants.create_or_find_by!(
         messager_type: messager.class.polymorphic_name, messager_id: messager.id
       ) do |p|
@@ -357,10 +388,50 @@ module Chats
       return self unless messagers.size == 2
 
       update_columns(
-        direct_key: self.class.direct_key_for(messagers, subject: subject),
+        direct_key: self.class.direct_key_for(messagers, subject: subject, tenant: own_tenant),
         updated_at: Time.current
       )
       self
+    end
+
+    # This conversation's own tenant, whatever is in force: nil where the
+    # table has no tenant columns.
+    def own_tenant # :nodoc:
+      has_attribute?("tenant_id") ? tenant : nil
+    end
+
+    # Hand this conversation, and every message in it, to +tenant+ (nil: to
+    # none). What an install that turns tenancy on runs over the rows it
+    # already has, which belong to no tenant until it does:
+    #
+    #   Chats.without_tenant do
+    #     Chats::Conversation.where(tenant_id: nil).find_each do |conversation|
+    #       conversation.move_to_tenant!(organization_of(conversation))
+    #     end
+    #   end
+    #
+    # One transaction: the conversation's columns, its messages' and, for a
+    # direct thread, its identity (the key carries the tenant). Raises
+    # Chats::NotAllowedError when the pair already has a thread there, and
+    # Chats::TenantError when a participant belongs to another tenant.
+    def move_to_tenant!(tenant)
+      Chats::Tenancy.ensure_columns!(self.class)
+      Chats::Tenancy.ensure_columns!(Chats::Message)
+      columns = Chats::Tenancy.columns_for(tenant)
+
+      Chats.without_tenant do
+        refuse_foreign_participants!(tenant)
+
+        transaction do
+          update_columns(**columns, updated_at: Time.current)
+          association(:tenant).reset
+          messages.update_all(columns)
+          reindex_direct_key!
+        end
+      end
+      self
+    rescue ActiveRecord::RecordNotUnique
+      raise Chats::NotAllowedError, "that conversation already exists in that tenant"
     end
 
     # --- Messaging ------------------------------------------------------------
@@ -374,8 +445,38 @@ module Chats
     #
     #   conversation.post_system_message!("Your ride was cancelled",
     #                                     action: { label: "Book another", url: "/rides/new" })
-    def post_system_message!(body, action: nil)
-      messages.create!(kind: "system", body: body, action: action)
+    #
+    # `metadata:` is yours (a Hash, stored as JSON); `at:` is when it was
+    # said, for history brought in with its own timestamps — both as on
+    # Messager#message!.
+    def post_system_message!(body, action: nil, metadata: nil, at: nil)
+      attributes = { kind: "system", body: body, action: action }
+      attributes[:metadata] = metadata unless metadata.nil?
+      attributes[:created_at] = attributes[:updated_at] = at if at
+      messages.create!(**attributes)
+    end
+
+    # Tell everyone looking at the thread that +by+ is typing: the same
+    # ephemeral "X is typing…" the engine's own endpoint sends, for a typist
+    # who cannot call it (a guest in your widget, a bot that takes a
+    # while). From your own endpoint:
+    #
+    #   conversation.typing!(by: visitor)
+    #
+    # Returns whether it was broadcast. It is not when typing indicators are
+    # off, when +by+ has no active seat here, or when the same typist was
+    # announced here less than TYPING_INTERVAL ago: the bundled composer
+    # pings every 2.5 seconds, so its own pings always pass, and anything
+    # faster is one broadcast, however often your endpoint is hit. The
+    # throttle lives in Rails.cache; a store that can't keep it just doesn't
+    # throttle. Nothing is persisted.
+    def typing!(by:)
+      return false unless Chats.config.typing_indicators
+      return false unless participant?(by)
+      return false if typing_recently?(by)
+
+      Chats::Broadcasts.typing(self, by)
+      true
     end
 
     # The newest thing a messager wrote here (see `.with_human_messages`), or
@@ -396,8 +497,8 @@ module Chats
       unread_count_for(messager).positive?
     end
 
-    def mark_read_by!(messager)
-      participant_for(messager)&.read!
+    def mark_read_by!(messager, broadcast: true)
+      participant_for(messager)&.read!(broadcast: broadcast)
     end
 
     # Denormalized pointers the inbox sorts/previews by. Called from
@@ -405,7 +506,13 @@ module Chats
     # `update_columns` on purpose: no validations/callbacks/broadcast loops —
     # this is bookkeeping, not domain change. updated_at is bumped manually
     # so fragment caches keyed on the conversation still invalidate.
+    #
+    # A message written into the PAST (`message!(…, at:)`, an import) only
+    # becomes the last one if it is: the pointer is recomputed, never moved
+    # back to it.
     def register_last_message!(message) # :nodoc:
+      return recompute_last_message! if last_message_at && message.created_at < last_message_at
+
       update_columns(
         last_message_at: message.created_at,
         last_message_id: message.id,
@@ -476,6 +583,35 @@ module Chats
 
     def groups_must_be_enabled
       errors.add(:kind, :groups_disabled) unless Chats.config.groups
+    end
+
+    # A conversation is born in the tenant in force. One given explicitly
+    # (`Chats::Conversation.create!(tenant: …)` inside `Chats.without_tenant`)
+    # stands.
+    def stamp_tenant
+      Chats::Tenancy.ensure_columns!(self.class)
+      self.tenant ||= Chats.current_tenant
+    end
+
+    # `without_tenant` is on (the move reads every tenant), so the check is
+    # made by hand rather than through Tenancy.refuse_foreign!.
+    def refuse_foreign_participants!(tenant)
+      key = Chats::Tenancy.key_for(tenant)
+      foreign = participants.includes(:messager).filter_map(&:messager).find do |messager|
+        own = Chats::Tenancy.tenant_of(messager)
+        own && Chats::Tenancy.key_for(own) != key
+      end
+      return if foreign.nil?
+
+      raise Chats::TenantError, "#{foreign.class.name} #{foreign.id} belongs to another tenant"
+    end
+
+    def typing_recently?(messager)
+      key = "chats:typing:#{id}:#{Chats.messager_key(messager)}"
+      Rails.cache.write(key, true, unless_exist: true, expires_in: TYPING_INTERVAL) == false
+    rescue StandardError => e
+      Rails.error.report(e, handled: true)
+      false
     end
   end
 end

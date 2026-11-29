@@ -199,10 +199,11 @@ module Chats
       head :no_content
     end
 
-    # Ephemeral typing ping (client throttles to ~1 every 3s while typing).
-    # Nothing is persisted; see Chats::Broadcasts.typing.
+    # Ephemeral typing ping (client throttles to ~1 every 2.5s while typing).
+    # Nothing is persisted; see Chats::Conversation#typing!, the same entry
+    # point a host calls for a typist who can't reach this endpoint.
     def typing
-      Chats::Broadcasts.typing(@conversation, chats_current_messager) if Chats.config.typing_indicators
+      @conversation.typing!(by: chats_current_messager)
       head :no_content
     end
 

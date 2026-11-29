@@ -131,6 +131,26 @@ module Chats
     #   config.inbox_scope = ->(relation, viewer) { relation.where.not(kind: "group") }
     attr_reader :inbox_scope
 
+    # --- Multi-tenancy (opt-in) -----------------------------------------------
+
+    # -> { tenant_or_nil } — the tenant in force right now (an organization,
+    # an account, a workspace: any record). nil, the default, is no tenancy
+    # at all: no column is read and no query changes. With a resolver set
+    # (and the columns `rails g chats:tenancy` adds), conversations are
+    # stamped with it, messages inherit it, and everything the gem reads is
+    # scoped to it — see Chats::Tenancy.
+    #   config.tenant = -> { Current.organization }
+    attr_reader :tenant
+
+    # ->(tenant, work) { … work.call … } — how to BECOME a tenant for the
+    # length of a block, for the code that runs where your resolver has
+    # nothing to read: chats' own broadcast jobs, `Chats.with_tenant`, a job
+    # that includes Chats::TenantJob. Set it when the resolver reads a
+    # Current attribute, or when row-level security compares a session
+    # variable. nil (the default): `Chats.with_tenant` alone decides.
+    #   config.around_tenant = ->(tenant, work) { Current.set(organization: tenant) { work.call } }
+    attr_reader :around_tenant
+
     # --- Ecosystem seams (procs, no-op defaults) ------------------------------
 
     # ->(messager) { ids } — every messager id that can't talk with the given
@@ -212,6 +232,8 @@ module Chats
       @can_message = ->(_sender, _recipient) { true }
       @can_create_group = ->(_creator) { true }
       @inbox_scope = ->(relation, _viewer) { relation }
+      @tenant = nil
+      @around_tenant = nil
 
       @blocked_messager_ids = ->(_messager) { [] }
       @notifier = ->(_event, **_payload) {}
@@ -330,6 +352,14 @@ module Chats
 
     def inbox_scope=(value)
       @inbox_scope = ensure_callable(value, "inbox_scope")
+    end
+
+    def tenant=(value)
+      @tenant = value.nil? ? nil : ensure_callable(value, "tenant")
+    end
+
+    def around_tenant=(value)
+      @around_tenant = value.nil? ? nil : ensure_callable(value, "around_tenant")
     end
 
     def messager_url=(value)

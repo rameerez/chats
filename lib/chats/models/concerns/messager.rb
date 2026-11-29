@@ -25,14 +25,15 @@ module Chats
       blockable: true,
       inbox: :default,
       group_path: nil,
-      verified: false
+      verified: false,
+      streams: true
     }.freeze
 
     INBOX_MODES = %i[default grouped].freeze
 
     # Validate + freeze the macro's options, failing at BOOT with a plain
     # English message rather than at 3am with a NoMethodError.
-    def self.normalize_options(notifications:, blockable:, inbox:, group_path:, verified: false)
+    def self.normalize_options(notifications:, blockable:, inbox:, group_path:, verified: false, streams: true)
       inbox = inbox.to_sym
       unless INBOX_MODES.include?(inbox)
         raise Chats::ConfigurationError,
@@ -58,7 +59,8 @@ module Chats
         blockable: !!blockable,
         inbox: inbox,
         group_path: group_path,
-        verified: verified
+        verified: verified,
+        streams: !!streams
       }.freeze
     end
 
@@ -96,6 +98,15 @@ module Chats
       def chat_verified?
         chat_options[:verified]
       end
+
+      # True unless declared with `acts_as_messager streams: false`: a
+      # messager with no chats screen of its own (a guest in your widget, a
+      # bot). The gem then never broadcasts to its inbox, badge or dock
+      # streams, which nobody is subscribed to. `fetch`, so a class whose
+      # options were frozen before 0.8 still answers true.
+      def chat_streams?
+        chat_options.fetch(:streams, true)
+      end
     end
 
     included do
@@ -124,6 +135,11 @@ module Chats
                class_name: "Chats::Message",
                as: :sender,
                dependent: :nullify
+
+      # Under tenancy the association above only reaches the tenant in
+      # force (Chats::Message is scoped to it), and this messager may have
+      # written in others: release those messages too.
+      before_destroy :release_chat_messages_in_every_tenant, if: -> { Chats::Tenancy.enabled? }
 
       Chats.register_messager(self)
     end
@@ -163,7 +179,21 @@ module Chats
     # accept; an action alone is not a message.
     #
     #   alice.message!(bob, "Let's play!", action: { label: "Join my room", url: room_path(room) })
-    def message!(target, body = nil, about: nil, files: [], reply_to: nil, author: nil, action: nil)
+    #
+    # `metadata:` is YOUR bag on the message (a Hash, stored as JSON): where
+    # it came from, the id it has in another system, what drafted it. The
+    # gem never reads it.
+    #
+    #   visitor.message!(desk, "Hi", metadata: { "via" => "widget", "external_id" => frame_id })
+    #
+    # `at:` is when it was said, for history brought in from elsewhere with
+    # its own timestamps. A message written into the past is unread only for
+    # those whose read horizon is older still, and becomes the
+    # conversation's last message only if it is the newest.
+    #
+    #   alice.message!(bob, "see you there", at: imported.sent_at)
+    def message!(target, body = nil, about: nil, files: [], reply_to: nil, author: nil, action: nil,
+                 metadata: nil, at: nil)
       conversation =
         case target
         when Chats::Conversation then target
@@ -172,6 +202,8 @@ module Chats
 
       attributes = { sender: self, body: body, reply_to: reply_to, author: author, action: action }
       attributes[:files] = files if files.present?
+      attributes[:metadata] = metadata unless metadata.nil?
+      attributes[:created_at] = attributes[:updated_at] = at if at
       conversation.messages.create!(**attributes)
     end
 
@@ -213,6 +245,15 @@ module Chats
     # This messager's participant row in +conversation+ (nil when not in it).
     def chat_participation_in(conversation)
       conversation.participant_for(self)
+    end
+
+    private
+
+    def release_chat_messages_in_every_tenant
+      Chats.without_tenant do
+        Chats::Message.where(sender_type: self.class.polymorphic_name, sender_id: id)
+                      .update_all(sender_type: nil, sender_id: nil)
+      end
     end
   end
 end

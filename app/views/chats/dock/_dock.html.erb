@@ -58,7 +58,7 @@
                 "chats--tray:open->chats--dock#trayOpened " \
                 "turbo:before-cache@document->chats--dock#releaseSheet"
       } do %>
-  <%= turbo_stream_from viewer, :chats_dock %>
+  <%= turbo_stream_from(*Chats.stream_for(viewer, :chats_dock)) %>
   <%= render "chats/dock/signal" %>
 
   <div id="chats_dock_windows" class="chats-dock__windows" data-chats--dock-target="windows"></div>
