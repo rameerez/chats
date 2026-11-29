@@ -273,7 +273,6 @@ module Chats
 
         result
       end
-
     end
 
     # Carries the tenant from where a job is enqueued to where it runs:
