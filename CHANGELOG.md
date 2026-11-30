@@ -36,8 +36,8 @@ walks an existing install through it.
   tenant answers `chat_tenant` and is refused anywhere else: `chat_with`,
   `message!`, a group, `add_participant!` and `reseat!` raise
   `Chats::TenantError` (a `Chats::NotAllowedError`). A send into a
-  conversation of a tenant that is not the one in force is invalid
-  (`:wrong_tenant` on `:base`; `en` and `es`). `Chats.can_message?` asks
+  conversation of a tenant that is not the one in force raises it too.
+  `Chats.can_message?` asks
   the boundary after blocks and before `config.can_message`, which stays
   the host's policy *within* a tenant.
 - **Every write is the record's own tenant's.** `Chats::Tenancy.guard!`,

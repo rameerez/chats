@@ -134,8 +134,8 @@ class TenancyFlowTest < ActionDispatch::IntegrationTest
     self.current_organization = @globex
     message = @in_acme.messages.new(sender: @alice, body: "wrong door")
 
-    assert_not message.save
-    assert_equal ["This conversation belongs to another workspace."], message.errors[:base]
+    assert_raises(Chats::TenantError) { message.save }
+    assert_not message.persisted?
   end
 
   private

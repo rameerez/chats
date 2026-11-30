@@ -216,9 +216,12 @@ class TenancyTest < ActiveSupport::TestCase
     conversation = @alice.chat_with(@bob)
     self.current_organization = @globex
 
-    error = assert_raises(ActiveRecord::RecordInvalid) { @alice.message!(conversation, "wrong door") }
-    assert error.record.errors.of_kind?(:base, :wrong_tenant)
-    assert_raises(ActiveRecord::RecordInvalid) { conversation.post_system_message!("wrong door") }
+    # One error class for every write across the boundary, a send included.
+    assert_raises(Chats::TenantError) { @alice.message!(conversation, "wrong door") }
+    assert_raises(Chats::TenantError) { conversation.post_system_message!("wrong door") }
+    assert_raises(Chats::TenantError) { conversation.messages.new(sender: @alice, body: "wrong door").save }
+    assert_raises(Chats::TenantError) { conversation.messages.new(sender: @alice, body: "").valid? }
+    assert_equal(0, Chats.without_tenant { conversation.messages.count })
 
     self.current_organization = @acme
     assert @alice.message!(conversation, "right door").persisted?

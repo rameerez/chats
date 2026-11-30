@@ -212,7 +212,6 @@ module Chats
     validate :body_must_fit_length_limit
     validate :sender_must_be_active_participant, on: :create
     validate :conversation_must_not_be_locked, on: :create
-    validate :conversation_must_be_in_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
     validate :author_must_be_persisted
     # Checked at the write that SETS it, not on every save: an edit must
     # never fail over an action nobody touched.
@@ -223,8 +222,8 @@ module Chats
     validate :sender_must_still_be_allowed, on: :create
 
     # The tenant boundary at every write (Chats::Tenancy.guard!): an edit,
-    # a tombstone, a destroy. (A create is refused by the validation above
-    # first, as an error on the record.)
+    # a tombstone, a destroy. (A create is refused earlier still, by
+    # #inherit_tenant, before validation.)
     before_save :guard_tenant
     before_destroy :guard_tenant
 
@@ -497,24 +496,19 @@ module Chats
     end
 
     # A message is its conversation's tenant's (the columns are copied, so
-    # row-level security can read them off the row).
+    # row-level security can read them off the row). And the boundary at the
+    # send: a conversation that is not the tenant in force's (found as
+    # another, or moved since it was loaded) takes no message. That raises
+    # Chats::TenantError, like every other write across the boundary, before
+    # anything else about the message is asked.
     def inherit_tenant
       return if conversation.nil?
 
       Chats::Tenancy.ensure_columns!(self.class)
       Chats::Tenancy.ensure_columns!(conversation.class)
+      Chats::Tenancy.guard!(conversation)
       self.tenant_type = conversation.tenant_type
       self.tenant_id = conversation.tenant_id
-    end
-
-    # The boundary at the WRITE: a conversation found as one tenant is not
-    # written to as another (a record carried across a `with_tenant` block,
-    # a job that woke up in the wrong one). Not asked inside
-    # `Chats.without_tenant`.
-    def conversation_must_be_in_tenant
-      return if conversation.nil? || Chats::Tenancy.current?(conversation)
-
-      errors.add(:base, :wrong_tenant)
     end
 
     # Authorship is a signature, not a conversation seat. A host may keep
