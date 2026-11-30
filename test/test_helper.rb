@@ -192,3 +192,30 @@ module HeadlessChromeWithMouse
     options.add_argument("--blink-settings=#{BLINK_SETTINGS}")
   end
 end
+
+# Capybara 3.40 ends every browser test by clearing cookies and storage with
+# one CDP call, `Storage.clearDataForOrigin` for the origin "*". Chrome 158
+# refuses that origin ("invalid argument: * is not a valid URL"), so every
+# system test errored in its teardown, with its session not reset (cookies
+# leaking into the next test). The reset is the same otherwise; that one call
+# becomes what it meant: every cookie (`Network.clearBrowserCookies`), and the
+# storage of the origin the test was on.
+require "capybara"
+require "capybara/selenium/driver"
+
+module ChromeResetWithoutWildcardOrigin
+  def reset!
+    @origin_to_clear = @browser && current_url.to_s[%r{\Ahttps?://[^/]+}]
+    super
+  end
+
+  private
+
+  def execute_cdp(cmd, params = {})
+    return super unless cmd == "Storage.clearDataForOrigin" && params[:origin] == "*"
+
+    super("Network.clearBrowserCookies")
+    super(cmd, params.merge(origin: @origin_to_clear)) if @origin_to_clear
+  end
+end
+Capybara::Selenium::Driver::ChromeDriver.prepend(ChromeResetWithoutWildcardOrigin)
