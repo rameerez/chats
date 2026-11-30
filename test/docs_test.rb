@@ -177,4 +177,23 @@ class DocsTest < ActiveSupport::TestCase
       assert_includes readme, "CREATE POLICY #{table}_tenant ON #{table}\n  USING (#{rule})\n  WITH CHECK (#{rule});"
     end
   end
+
+  test "the upgrade note gives the order that is safe on a rolling deploy, and a rollback that works" do
+    note = File.read(File.expand_path("../docs/tenancy.md", __dir__))
+
+    assert_includes note, "### On a rolling deploy"
+    assert_operator note.index("Something that stamps whatever any release writes"), :<,
+                    note.index("**The resolver** (step 4)")
+    assert_includes note, "reindex_direct_key!"
+    assert_no_match(/each step below is safe to deploy on its own/, note)
+
+    # The rollback it gives: out of a tenant, whoever the participants belong to.
+    acme = create_organization
+    visitor = create_visitor(organization: acme)
+    with_tenancy(acme)
+    thread = visitor.chat_with(create_desk(name: "Support"))
+
+    Chats.without_tenant { thread.move_to_tenant!(nil) }
+    assert_nil thread.reload.tenant_id
+  end
 end

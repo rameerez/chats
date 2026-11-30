@@ -27,7 +27,9 @@ What you can delete:
 
 ## Turning multi-tenancy on
 
-Tenancy is opt-in, and each step below is safe to deploy on its own.
+Tenancy is opt-in. Steps 1 to 3 are safe to deploy on their own. Step 4 is too when the old release has stopped
+before the new one serves; on a **rolling deploy** it is not, and [the section after it](#on-a-rolling-deploy)
+gives the order that is.
 
 ### 1. Add the columns
 
@@ -110,11 +112,48 @@ per-messager streams are named per tenant. Check:
 If the resolver is set and the migration hasn't run, the first chats query raises `Chats::ConfigurationError`
 naming the generator, not a missing-attribute error.
 
+### On a rolling deploy
+
+While two releases overlap, the old one (no resolver) keeps writing conversations and messages with **no
+tenant**, and the new one (resolver on) reads only its tenant's rows: what the old release writes after your
+step 3 pass is invisible to the new release until something stamps it. A quiet hour does not close that; an
+order does:
+
+1. **Columns** (step 1), deployed and migrated on its own.
+2. **Something that stamps whatever any release writes**, in place *before* the resolver is. The first host to
+   turn this on (PostgreSQL, rolling deploys, conversations opened by a product gem) did it in the database, in
+   the writer's own transaction, so it holds for a release that knows nothing about tenants: a `BEFORE INSERT`
+   trigger on `chats_messages` that copies `tenant_type` / `tenant_id` from the message's conversation when it
+   has none, and a trigger on its own table (the ticket that points at a conversation) that gives the
+   conversation, and its messages, to the organization that owns it. Then the one-off stamp of the rows already
+   there (step 3), run while holding both tables against writers
+   (`LOCK TABLE chats_conversations, chats_messages IN SHARE ROW EXCLUSIVE MODE`: readers go on, a writer
+   waits), so nothing is written between "what was there" and "what the triggers catch". If you have no
+   database-side way to know a conversation's tenant, the alternative is to stop the old release before the new
+   one serves, for this one deploy.
+3. **The resolver** (step 4), in the release that follows or in the same one, after its migrations.
+4. **Once no container of the old release runs**, count `Chats.without_tenant { Chats::Conversation.where(tenant_id: nil).count }`
+   (and the same for messages) and run the step 3 pass once more over whatever is left.
+
+Two things a stamp made in SQL does not do, which `move_to_tenant!` does. It leaves a direct thread's
+`direct_key` without its tenant, so `chat_with` for that pair opens a second thread: stamp direct threads people
+find through `chat_with` with `move_to_tenant!`, or follow the SQL with
+`Chats.with_tenant(conversation.tenant) { conversation.reindex_direct_key! }`. (A conversation reached through
+its subject or through a product gem's own row, as a support ticket's is, is not looked up by key.) And it
+checks nobody's `chat_tenant`.
+
+Rolling the release back is then safe at any point: the old release ignores the columns, and its writes are
+stamped all the same.
+
 ### 5. Row-level security (optional, PostgreSQL)
 
 The README has the four policies. Order matters: the rows with no tenant are invisible under them, so finish
 step 3 first, make `config.around_tenant` set the session variable the policies compare, and remember that a
-superuser and the tables' owner bypass policies (`FORCE ROW LEVEL SECURITY` covers the owner).
+superuser and the tables' owner bypass policies (`FORCE ROW LEVEL SECURITY` covers the owner). On a rolling
+deploy, put the policies on with the triggers of the section above, and let them admit rows with no tenant
+(`OR tenant_id IS NULL`) until the old release is gone; a later migration removes the exception. The seat and
+reaction policies name the tenant inside their `EXISTS`, so a read-only policy you add to conversations or
+messages later (a staff view) opens no write to them.
 
 ### Rolling back
 
