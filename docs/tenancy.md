@@ -121,8 +121,9 @@ superuser and the tables' owner bypass policies (`FORCE ROW LEVEL SECURITY` cove
 Set `config.tenant = nil` and everything reads as before, tenant columns ignored. One thing does not undo
 itself: a direct thread created or moved under tenancy has the tenant in its `direct_key`, so with tenancy off
 `chat_with` would open a new thread for that pair instead of finding it. `move_to_tenant!(nil)` over the
-tenanted conversations restores the plain keys (and fails, moving nothing, for a pair that has a thread in two
-tenants: which of the two is "the" thread is yours to decide). Rolling the migration back drops the four columns
+tenanted conversations restores the plain keys, whoever their participants and subject belong to (the way out
+asks nothing of `chat_tenant`), and fails, moving nothing, only for a pair that has a thread in two tenants:
+which of the two is "the" thread is yours to decide. Rolling the migration back drops the four columns
 and two indexes; it never touches a row.
 
 ## Product gems on chats

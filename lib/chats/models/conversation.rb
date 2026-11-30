@@ -419,7 +419,9 @@ module Chats
     # One transaction: the conversation's columns, its messages' and, for a
     # direct thread, its identity (the key carries the tenant). Raises
     # Chats::NotAllowedError when the pair already has a thread there, and
-    # Chats::TenantError when a participant belongs to another tenant.
+    # Chats::TenantError when a participant or the subject belongs to
+    # another tenant. `move_to_tenant!(nil)` is the way back (the rollback
+    # of tenancy): it takes the tenant off whoever the participants are.
     def move_to_tenant!(tenant)
       Chats::Tenancy.ensure_columns!(self.class)
       Chats::Tenancy.ensure_columns!(Chats::Message)
@@ -600,7 +602,13 @@ module Chats
 
     # `without_tenant` is on (the move reads every tenant), so the check is
     # made by hand rather than through Tenancy.refuse_foreign!.
+    #
+    # Not asked on the way OUT (`move_to_tenant!(nil)`): that is the rollback
+    # of tenancy itself, and it has to work for exactly the conversations
+    # whose participants and subject say whose they are.
     def refuse_foreign_participants!(tenant)
+      return if tenant.nil?
+
       key = Chats::Tenancy.key_for(tenant)
       # The subject too: a conversation about one tenant's record must not
       # carry it into another, where `conversation.subject` would read it.

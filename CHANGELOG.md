@@ -78,7 +78,8 @@ walks an existing install through it.
 - **`Chats::Conversation#move_to_tenant!(tenant)`** for the rows an install
   already has: the conversation, its messages and its direct identity in one
   transaction; refuses a collision, or a participant or a subject of
-  another tenant, before anything moves.
+  another tenant, before anything moves. `move_to_tenant!(nil)` is the
+  rollback and asks nothing of `chat_tenant`.
 - **Guests are a documented, tested contract.** A class other than
   `config.messager_class` could always `acts_as_messager`; the README now
   says what such a messager must respond to (nothing: name, avatar and

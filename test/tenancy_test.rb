@@ -380,7 +380,9 @@ class TenancyTest < ActiveSupport::TestCase
 
       guest_thread.move_to_tenant!(@globex)
       assert_equal @globex, guest_thread.reload.tenant
-      assert_raises(Chats::TenantError) { guest_thread.move_to_tenant!(nil) }
+      # The way back is open to everyone: it is the rollback of tenancy.
+      assert_nil guest_thread.move_to_tenant!(nil).reload.tenant_id
+      assert_not_includes guest_thread.direct_key, "tenant:"
 
       assert_nil legacy.tap { |thread| thread.move_to_tenant!(@globex) }.move_to_tenant!(nil).reload.tenant
     end
