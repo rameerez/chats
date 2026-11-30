@@ -36,12 +36,22 @@ module Chats
     #                          is a trust claim, so a stray "false" string must
     #                          raise rather than quietly verify.
     #
+    #   streams: false         this messager has no chats screen of its own —
+    #                          a guest in your widget, a bot — so the gem
+    #                          never broadcasts to its inbox, badge or dock
+    #                          streams (nobody is subscribed to them). What it
+    #                          says and reads still reaches the conversation.
+    #
     #   class Desk < ApplicationRecord
     #     acts_as_messager notifications: false, blockable: false, inbox: :grouped,
     #                      verified: true
     #   end
+    #
+    #   class Visitor < ApplicationRecord        # a guest
+    #     acts_as_messager notifications: false, blockable: false, streams: false
+    #   end
     def acts_as_messager(notifications: true, blockable: true, inbox: :default, group_path: nil,
-                         verified: false)
+                         verified: false, streams: true)
       include Chats::Messager
 
       self.chat_options = Chats::Messager.normalize_options(
@@ -49,7 +59,8 @@ module Chats
         blockable: blockable,
         inbox: inbox,
         group_path: group_path,
-        verified: verified
+        verified: verified,
+        streams: streams
       )
     end
 

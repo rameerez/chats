@@ -4,6 +4,134 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Guests and tenants: no migration, nothing to configure, unless you want the
+tenant boundary** (`rails generate chats:tenancy`, its own generator). A
+multi-tenant host can keep its organizations apart inside the gem, and the
+visitor of a chat widget is a first-class messager. Every addition is inert
+until it is called or configured: without `config.tenant` no default scope is
+installed, no tenant column is read (the suite runs a schema without them),
+and every query is the one 0.7.2 ran. [docs/tenancy.md](docs/tenancy.md)
+walks an existing install through it.
+
+### Added
+
+- **Opt-in multi-tenancy** (`config.tenant = -> { Current.organization }`,
+  after `rails generate chats:tenancy`: a nullable polymorphic `tenant` on
+  `chats_conversations` and `chats_messages`, indexed). A conversation is
+  stamped with the tenant in force when it is created and its messages
+  inherit it; `Chats::Conversation` and `Chats::Message` carry a default
+  scope on it, so `chat_with`, `Messager#chats`, the inbox, unread counts
+  and badges, every engine lookup (another tenant's conversation is a plain
+  404) and a host's own queries stay inside the tenant; a direct
+  conversation's `direct_key` includes it, so the same pair has one thread
+  per tenant; the per-messager streams are named per tenant
+  (`Chats.stream_for(messager, :chats_inbox)`). "No tenant" is a partition
+  too: where the resolver answers nil, the rows with none are the visible
+  ones, which is where an existing install's rows are until moved.
+- **A messager in several tenants** (a global `User` who is a customer of two
+  organizations) has, per tenant, its own conversations, counts, badge and
+  streams; nothing merges. A messager or a chat subject that belongs to ONE
+  tenant answers `chat_tenant` and is refused anywhere else: `chat_with`,
+  `message!`, a group, `add_participant!` and `reseat!` raise
+  `Chats::TenantError` (a `Chats::NotAllowedError`). A send into a
+  conversation of a tenant that is not the one in force raises it too.
+  `Chats.can_message?` asks
+  the boundary after blocks and before `config.can_message`, which stays
+  the host's policy *within* a tenant.
+- **Every write is the record's own tenant's.** `Chats::Tenancy.guard!`,
+  called from `before_save` / `before_destroy` on conversations, messages
+  and reactions and `before_save` on seats, raises `Chats::TenantError`
+  when a record loaded as one tenant is edited, deleted, destroyed,
+  reseated, joined, read, muted, left or reacted to as another. The gem's
+  own `update_columns` paths (`recompute_last_message!`,
+  `reindex_direct_key!`) ask it too; `Chats.without_tenant` is the
+  explicit escape (`move_to_tenant!`, backfills). A saved record is judged
+  by the tenant its row has at that moment (one primary-key read per
+  guarded write, none without a resolver), so an instance loaded before
+  its conversation moved cannot write where it went. A seat's destroy is not
+  guarded: an account with seats in several tenants must stay deletable.
+- **A conversation's stream is its tenant's**
+  (`Chats.stream_for(conversation)` is `[tenant, conversation]`), so a
+  conversation moved with `move_to_tenant!` leaves the old tenant's open
+  subscriptions, and their signed stream tokens, with nothing.
+- **`Chats.with_tenant(tenant) { }`, `Chats.without_tenant { }`,
+  `Chats.current_tenant`**, for jobs, consoles, importers and staff tools
+  (plain yields without `config.tenant`, so a product gem can call them
+  unconditionally), and **`config.around_tenant = ->(tenant, work) { }`**
+  for a host whose resolver reads a `Current` attribute or whose row-level
+  security compares a session variable.
+- **Broadcasts carry their tenant.** Each runs as the tenant of the
+  conversation it announces, whatever was in force when the write
+  committed, and the jobs it enqueues (`Chats::InboxRefreshJob` and
+  turbo-rails' broadcast jobs, tagged only when chats enqueued them) run
+  inside `with_tenant`. **`Chats::TenantJob`** does the same for a host's
+  own job, and raises `Chats::TenantError` before `perform` when a
+  conversation or message among its arguments has left that tenant since
+  it was enqueued (chats' own broadcast jobs are skipped instead).
+- **Row-level security, documented and tested**: the README shows the four
+  PostgreSQL policies (the two tenant tables by column, seats and reactions
+  through their parent), and `test/tenancy_rls_test.rb` applies them as a
+  role that policies bind and runs the gem's writes, reads and broadcasts
+  under them. The seat and reaction policies name the tenant inside their
+  `EXISTS`, so a read-only policy a host adds to the parents opens no
+  write to them. Nothing requires PostgreSQL.
+- **`Chats::Conversation#move_to_tenant!(tenant)`** for the rows an install
+  already has: the conversation, its messages and its direct identity in one
+  transaction; refuses a collision, or a participant or a subject of
+  another tenant, before anything moves. `move_to_tenant!(nil)` is the
+  rollback and asks nothing of `chat_tenant`.
+- **Guests are a documented, tested contract.** A class other than
+  `config.messager_class` could always `acts_as_messager`; the README now
+  says what such a messager must respond to (nothing: name, avatar and
+  profile all have fallbacks), and the suite renders one on every surface
+  (inbox row, thread, group, dock) and through deletion.
+- **`acts_as_messager streams: false`** for a messager with no chats screen
+  of its own (a guest in a widget, a bot): nothing is enqueued for its
+  inbox, badge or dock streams. The conversation's stream and the events
+  are unaffected. `Chats.streams_for?(messager)`, `Klass.chat_streams?`.
+- **`Participant#read!(broadcast: false)`** (and `mark_read_by!(messager,
+  broadcast: false)`): the horizon advances, the events fire, no stream is
+  told. With `streams: false` a guest's ordinary `read!` already tells the
+  conversation ("Seen") and nothing else, so its read horizon can live in
+  the gem.
+- **`Conversation#typing!(by: messager)`**: the typing entry point for a
+  typist who cannot call the engine's endpoint. It asks
+  `config.typing_indicators` and the typist's seat, lets one broadcast
+  through per typist and conversation every 2 seconds
+  (`Chats::Conversation::TYPING_INTERVAL`, kept in `Rails.cache`; a store
+  that can't hold it doesn't throttle), and returns whether it broadcast.
+- **`Participant#reseat!(new_messager, messages: true)`** also hands over
+  what the old messager said and reacted to in that conversation: the guest
+  who signs up keeps their own lines, on their side of the thread, and the
+  guest row can be deleted. Without the option nothing changes.
+- **`message!(…, metadata:, at:)` and `post_system_message!(…, metadata:,
+  at:)`**: the host's bag on the message (the `metadata` column has been
+  there since 0.1) and when it was said. Nothing needs
+  `conversation.messages.create!` to set them any more. `at:` sets
+  `created_at` alone; an open thread that missed such a message's
+  broadcast finds it on catch-up (the answer's `chats_caught_up` names the
+  replaced bubbles the thread must have, `data-expected`, and a thread
+  missing one asks for its history again).
+
+### Changed
+
+- **The engine's typing endpoint goes through `Conversation#typing!`**, so
+  it has the same throttle: a ping less than 2 seconds after the same
+  typist's last one in that conversation is not broadcast. The bundled
+  composer pings every 2.5 seconds and is unaffected.
+- **A message created with a `created_at` of its own becomes the
+  conversation's last message only if it is the newest** (`last_message`
+  is recomputed instead of pointed at it). An importer that called
+  `recompute_last_message!` after a backdated insert no longer needs to.
+- The three per-messager subscriptions in the bundled views are written
+  `turbo_stream_from(*Chats.stream_for(messager, :chats_inbox))`. Without
+  tenancy that is the stream it always was; an ejected view needs the
+  change only if you turn tenancy on. The thread's is
+  `turbo_stream_from(*Chats.stream_for(conversation))`, likewise.
+- `Chats::Messager::DEFAULT_CHAT_OPTIONS` has a `streams: true` key.
+
 ## [0.7.2] - 2026-10-19
 
 **0.7.2**: **No migration, nothing to configure.**

@@ -188,7 +188,7 @@ module Chats
     # MySQL rejects LIMIT directly in an IN subquery. A derived table keeps
     # the bounded selection in SQL and works on all three supported adapters.
     def limited_ids(relation)
-      Chats::Conversation.from(relation, :limited_conversations).select(:id)
+      Chats::Conversation.unscoped.from(relation, :limited_conversations).select(:id)
     end
 
     # ROW_NUMBER works on every supported adapter (PostgreSQL, SQLite and
@@ -204,7 +204,7 @@ module Chats
                             .where.not(stack_seats: { messager_type: viewer.class.polymorphic_name,
                                                       messager_id: viewer.id })
                             .select("chats_conversations.id, #{activity} AS activity_at", ranking)
-      Chats::Conversation.from(ranked, :ranked_stacks).where("stack_rank = 1")
+      Chats::Conversation.unscoped.from(ranked, :ranked_stacks).where("stack_rank = 1")
                          .order(Arel.sql("activity_at DESC, id DESC")).limit(window).select(:id)
     end
 

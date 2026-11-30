@@ -74,50 +74,58 @@ module Chats
       def message_created(message)
         conversation = message.conversation
 
-        Turbo::StreamsChannel.broadcast_append_later_to(
-          conversation,
-          target: dom_id(conversation, :messages),
-          partial: MESSAGE_PARTIAL,
-          locals: { message: message }
-        )
+        in_tenant_of(conversation) do
+          Turbo::StreamsChannel.broadcast_append_later_to(
+            *Chats.stream_for(conversation),
+            target: dom_id(conversation, :messages),
+            partial: MESSAGE_PARTIAL,
+            locals: { message: message }
+          )
 
-        fan_out_inboxes(conversation, skip_badge_for: message.sender, message: message)
+          fan_out_inboxes(conversation, skip_badge_for: message.sender, message: message)
+        end
       end
 
       def message_updated(message)
-        Turbo::StreamsChannel.broadcast_replace_later_to(
-          message.conversation,
-          target: dom_id(message),
-          partial: MESSAGE_PARTIAL,
-          locals: { message: message }
-        )
+        in_tenant_of(message.conversation) do
+          Turbo::StreamsChannel.broadcast_replace_later_to(
+            *Chats.stream_for(message.conversation),
+            target: dom_id(message),
+            partial: MESSAGE_PARTIAL,
+            locals: { message: message }
+          )
 
-        # Edits/deletes change the inbox preview when they touch the latest
-        # message; a refresh is debounced and cheap, so just fan out.
-        fan_out_inboxes(message.conversation, badges: false)
+          # Edits/deletes change the inbox preview when they touch the latest
+          # message; a refresh is debounced and cheap, so just fan out.
+          fan_out_inboxes(message.conversation, badges: false)
+        end
       end
 
       def message_destroyed(message)
-        # Hard delete: the row is gone — broadcast synchronously (nothing to
-        # serialize into a job) and let inboxes re-render.
-        Turbo::StreamsChannel.broadcast_remove_to(
-          message.conversation,
-          target: dom_id(message)
-        )
+        in_tenant_of(message.conversation) do
+          # Hard delete: the row is gone — broadcast synchronously (nothing to
+          # serialize into a job) and let inboxes re-render.
+          Turbo::StreamsChannel.broadcast_remove_to(
+            *Chats.stream_for(message.conversation),
+            target: dom_id(message)
+          )
 
-        fan_out_inboxes(message.conversation, badges: false)
+          fan_out_inboxes(message.conversation, badges: false)
+        end
       end
 
       # The viewer-agnostic read-state payload (a hidden element carrying
       # every participant's read horizon as JSON). The thread controller
       # turns it into a per-viewer "Seen" indicator client-side.
       def read_state(conversation)
-        Turbo::StreamsChannel.broadcast_replace_later_to(
-          conversation,
-          target: dom_id(conversation, :read_state),
-          partial: READ_STATE_PARTIAL,
-          locals: { conversation: conversation }
-        )
+        in_tenant_of(conversation) do
+          Turbo::StreamsChannel.broadcast_replace_later_to(
+            *Chats.stream_for(conversation),
+            target: dom_id(conversation, :read_state),
+            partial: READ_STATE_PARTIAL,
+            locals: { conversation: conversation }
+          )
+        end
       end
 
       # Ephemeral "X is typing…" — a Turbo Stream CUSTOM ACTION (registered
@@ -125,9 +133,13 @@ module Chats
       # carrying the typist in attributes. Nothing is persisted; if nobody's
       # subscribed it evaporates, which is exactly right for presence-ish
       # signals. No `_later`: typing is only meaningful NOW.
+      #
+      # The broadcast alone. Conversation#typing! is the entry point a host
+      # calls: it asks the feature flag, the typist's seat and the throttle
+      # first.
       def typing(conversation, messager)
         Turbo::StreamsChannel.broadcast_action_to(
-          conversation,
+          *Chats.stream_for(conversation),
           action: :chats_typing,
           target: dom_id(conversation, :typing),
           attributes: {
@@ -190,7 +202,7 @@ module Chats
         rescue StandardError => e
           Rails.error.report(e, handled: true) # the marker expires on its own; the refresh goes out regardless
         end
-        Turbo::StreamsChannel.broadcast_stream_to(messager, :chats_inbox, content: INBOX_REFRESH)
+        Turbo::StreamsChannel.broadcast_stream_to(*Chats.stream_for(messager, :chats_inbox), content: INBOX_REFRESH)
       end
 
       # The unread badges of +messager+: the nav badge (stream 3) and the
@@ -208,7 +220,7 @@ module Chats
         # (its id included) — an `update` would nest it inside the existing
         # element and duplicate the id. Replace keeps it idempotent.
         Turbo::StreamsChannel.broadcast_replace_later_to(
-          messager, :chats_badge,
+          *Chats.stream_for(messager, :chats_badge),
           target: "chats_unread_badge",
           partial: BADGE_PARTIAL,
           locals: { count: count }
@@ -225,13 +237,21 @@ module Chats
         return if count.nil? && signal.nil?
 
         Turbo::StreamsChannel.broadcast_render_later_to(
-          messager, :chats_dock,
+          *Chats.stream_for(messager, :chats_dock),
           partial: DOCK_UPDATE_PARTIAL,
           locals: { count: count, signal: signal }
         )
       end
 
       private
+
+      # Every broadcast runs as the tenant of the conversation it announces,
+      # whatever is in force where the write committed, and the jobs it
+      # enqueues carry that tenant to where they render (Chats::Tenancy). A
+      # plain yield without `config.tenant`.
+      def in_tenant_of(conversation, &)
+        Chats::Tenancy.broadcasting(conversation, &)
+      end
 
       # Whether the queue took the job. A refusal is reported to Rails.error
       # however the adapter says it: perform_later raises, or returns false
@@ -261,8 +281,11 @@ module Chats
         false
       end
 
+      # Per tenant under tenancy, like the stream it stands for.
       def inbox_refresh_marker(messager)
-        "chats:inbox-refresh:#{Chats.messager_key(messager)}"
+        tenant = Chats.current_tenant
+        marker = "chats:inbox-refresh:#{Chats.messager_key(messager)}"
+        tenant ? "#{marker}:#{tenant.to_global_id.to_param}" : marker
       end
 
       # New activity: every active participant's inbox refreshes (including
@@ -281,11 +304,16 @@ module Chats
           messager = participant.messager
           next if messager.nil?
 
-          refresh_inbox_of(messager)
+          # A messager with no screens of its own (`acts_as_messager
+          # streams: false`: a guest in a widget) is sent nothing; the
+          # event is the app's and still fires.
+          streams = Chats.streams_for?(messager)
+          refresh_inbox_of(messager) if streams
           if badges && messager != skip_badge_for
-            update_badge_of(messager, conversation: conversation, message: message, participant: participant)
+            badge = { conversation: conversation, message: message, participant: participant }
+            update_badge_of(messager, **badge) if streams
             Chats.notify(:unread_changed, messager: messager, conversation: conversation)
-          else
+          elsif streams
 
             update_dock_of(messager, conversation: conversation)
           end

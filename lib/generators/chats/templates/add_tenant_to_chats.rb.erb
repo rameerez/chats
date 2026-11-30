@@ -1,0 +1,59 @@
+# frozen_string_literal: true
+
+# chats — MULTI-TENANCY (opt-in: `config.tenant = -> { Current.organization }`).
+#
+# A nullable polymorphic `tenant` on conversations, copied onto each of
+# their messages, so both tables can be scoped, indexed and put behind
+# row-level security without a join. See Chats::Tenancy and the README's
+# "Multi-tenancy".
+#
+# Every row you already have stays as it is, with NO tenant: it belongs to
+# the untenanted partition (what `config.tenant` returning nil sees) until
+# you move it: Chats::Conversation#move_to_tenant! (the README's
+# "Multi-tenancy" and docs/tenancy.md in the repository walk through it).
+#
+# `tenant_id` takes the key type your app generates models with (uuid or
+# bigint), like every other reference in chats. If your tenant model's key
+# is of another type, change `type:` below before migrating.
+#
+# On a large chats_messages table, build its index outside the migration's
+# transaction instead (PostgreSQL: `disable_ddl_transaction!` and
+# `algorithm: :concurrently`).
+class AddTenantToChats < ActiveRecord::Migration<%= migration_version %>
+  TABLES = {
+    chats_conversations: "index_chats_conversations_on_tenant",
+    chats_messages: "index_chats_messages_on_tenant"
+  }.freeze
+
+  def up
+    TABLES.each do |table, index|
+      unless column_exists?(table, :tenant_type)
+        add_reference table, :tenant, polymorphic: true, null: true, type: chats_foreign_key_type, index: false
+      end
+
+      next if index_exists?(table, [ :tenant_type, :tenant_id ], name: index)
+
+      add_index table, [ :tenant_type, :tenant_id ], name: index
+    end
+  end
+
+  def down
+    TABLES.each do |table, index|
+      remove_index table, name: index if index_exists?(table, [ :tenant_type, :tenant_id ], name: index)
+
+      next unless column_exists?(table, :tenant_type)
+
+      remove_column table, :tenant_type
+      remove_column table, :tenant_id
+    end
+  end
+
+  private
+
+  # Same detection as the install migration: the host's configured primary
+  # key type (uuid vs bigint), so the tenant reference matches.
+  def chats_foreign_key_type
+    config = Rails.configuration.generators
+    config.options[config.orm][:primary_key_type] || :bigint
+  end
+end

@@ -56,7 +56,9 @@ module Chats
         say "       Chats.on(:message_created) { |message| … }   # replaces config.notifier"
         say "       config.messager_url / config.message_signature / config.inbox_scope"
         say "       chat_locked? / chat_locked_notice on your chat subjects"
-        say "  4. See the CHANGELOG for the full list.\n", :green
+        say "  4. Opt-in, and a generator of its own — a tenant boundary for multi-tenant apps:"
+        say "       rails generate chats:tenancy   # then config.tenant = -> { Current.organization }"
+        say "  5. See the CHANGELOG for the full list.\n", :green
       end
 
       private

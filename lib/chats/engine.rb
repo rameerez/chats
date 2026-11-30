@@ -31,6 +31,7 @@ module Chats
 
     ZEITWERK_IGNORED = %w[
       version.rb errors.rb configuration.rb engine.rb macros.rb subscribers.rb send_rate_limited.rb
+      tenancy.rb
     ].freeze
 
     initializer "chats.autoload", before: :set_autoload_paths do
@@ -163,6 +164,11 @@ module Chats
         # `deterministic: false` (the default) is correct for free text.
         Chats::Message.encrypts :body
       end
+
+      # Opt-in multi-tenancy (config.tenant = -> { … }): the default scope on
+      # conversations and messages, and the tenant carried into the jobs
+      # chats' broadcasts are rendered in. Nothing is installed without it.
+      Chats::Tenancy.install! if Chats::Tenancy.enabled?
     end
   end
 end

@@ -637,12 +637,21 @@ export default class extends Controller {
   // earlier render of this conversation (the page or the window rendered it
   // again while the answer was on its way) would move the new render's
   // cursors to the old one's, and is ignored.
+  //
+  // `expected`: the bubbles the answer replaced that this thread must have
+  // (created since its oldest one). One that isn't here was never appended:
+  // a message written into the past while the stream was down, which no
+  // cursor can find and whose replace did nothing. The history is asked for
+  // again, whole, and comes back with it in its place.
   caughtUp = (event) => {
-    const { render, ...cursors } = event.detail
+    const { render, expected = [], ...cursors } = event.detail
     if (render && render !== this.element.dataset.chatsRender) return
 
     this.reconciled = cursors
     this.element.dataset.chatsReconciled = JSON.stringify(cursors)
+
+    const here = new Set(this.messageTargets.map((message) => message.id))
+    if (expected.some((id) => !here.has(id))) this.refreshThread({ full: true })
   }
 
   storedCursors() {
@@ -672,7 +681,7 @@ export default class extends Controller {
   // it; one ejected before it did gets a page refresh); it then opens at
   // the bottom, as a fresh thread does, and asks once more from there, for
   // anything that arrived live while the history was being re-rendered.
-  refreshThread({ followUp = true } = {}) {
+  refreshThread({ followUp = true, full = false } = {}) {
     if (!this.refreshUrlValue) return
 
     // Behind until an answer is applied: a catch-up given up for any reason
@@ -696,7 +705,7 @@ export default class extends Controller {
 
       params.set("after", after)
       params.set("changed", changed)
-      if (afterIds.length > CURSOR_IDS || seenChanged.size > CURSOR_IDS) {
+      if (full || afterIds.length > CURSOR_IDS || seenChanged.size > CURSOR_IDS) {
         params.set("full", "1")
       } else {
         if (afterIds.length) params.set("after_ids", afterIds.join(","))
@@ -762,7 +771,8 @@ export default class extends Controller {
         render: this.getAttribute("data-render") || null,
         after: Number(this.getAttribute("data-after") || 0),
         changed: Number(this.getAttribute("data-changed") || 0),
-        changedIds: (this.getAttribute("data-changed-ids") || "").split(",").filter(Boolean)
+        changedIds: (this.getAttribute("data-changed-ids") || "").split(",").filter(Boolean),
+        expected: (this.getAttribute("data-expected") || "").split(" ").filter(Boolean)
       }
       this.targetElements.forEach((target) => {
         target.dispatchEvent(new CustomEvent("chats:caught-up", { bubbles: true, detail }))

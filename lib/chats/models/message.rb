@@ -55,6 +55,10 @@ module Chats
     # ("— Lucía G."). Optional, and nil for every ordinary message.
     belongs_to :author, polymorphic: true, optional: true
     belongs_to :reply_to, class_name: "Chats::Message", optional: true
+    # The conversation's tenant, copied onto each message (see
+    # Chats::Tenancy) so the hottest table can be scoped, indexed and put
+    # behind row-level security without a join. Never set by hand.
+    belongs_to :tenant, polymorphic: true, optional: true
 
     has_many :reactions,
              class_name: "Chats::Reaction",
@@ -118,7 +122,7 @@ module Chats
 
       ranking = "ROW_NUMBER() OVER (PARTITION BY chats_messages.conversation_id " \
                 "ORDER BY chats_messages.created_at DESC, chats_messages.id DESC) AS human_rank"
-      ranked = Chats::Message.unscoped.human.where(conversation_id: ids)
+      ranked = Chats::Tenancy.scoped(Chats::Message.unscoped.human).where(conversation_id: ids)
                              .select(Arel.sql("chats_messages.id"), Arel.sql(ranking))
       newest = Chats::Message.unscoped.from(ranked, :ranked_messages)
                              .where(Arel.sql("ranked_messages.human_rank = 1"))
@@ -198,6 +202,9 @@ module Chats
       where("chats_messages.updated_at > ?", time).where("chats_messages.created_at <= ?", time)
     }
 
+    before_validation :note_given_timestamp, on: :create
+    before_validation :inherit_tenant, on: :create, if: -> { Chats::Tenancy.enabled? }
+
     validates :kind, inclusion: { in: KINDS }
     validates :body, presence: true, if: :system?
     validate :sender_required_for_text_messages, on: :create
@@ -213,6 +220,12 @@ module Chats
     # Last on purpose: the host's policy is asked only of a send that is
     # otherwise valid (see the method).
     validate :sender_must_still_be_allowed, on: :create
+
+    # The tenant boundary at every write (Chats::Tenancy.guard!): an edit,
+    # a tombstone, a destroy. (A create is refused earlier still, by
+    # #inherit_tenant, before validation.)
+    before_save :guard_tenant
+    before_destroy :guard_tenant
 
     after_create :register_on_conversation
     after_create_commit :broadcast_created
@@ -291,6 +304,7 @@ module Chats
     # #remove_reported_field!): a product lock must never shield reported
     # content from removal.
     def soft_delete!(enforce_lock: true)
+      Chats::Tenancy.guard!(self) # before the attachments are purged, not at the save after it
       refuse_when_locked! if enforce_lock
 
       case Chats.config.deletion
@@ -477,6 +491,26 @@ module Chats
       end
     end
 
+    def guard_tenant
+      Chats::Tenancy.guard!(self)
+    end
+
+    # A message is its conversation's tenant's (the columns are copied, so
+    # row-level security can read them off the row). And the boundary at the
+    # send: a conversation that is not the tenant in force's (found as
+    # another, or moved since it was loaded) takes no message. That raises
+    # Chats::TenantError, like every other write across the boundary, before
+    # anything else about the message is asked.
+    def inherit_tenant
+      return if conversation.nil?
+
+      Chats::Tenancy.ensure_columns!(self.class)
+      Chats::Tenancy.ensure_columns!(conversation.class)
+      Chats::Tenancy.guard!(conversation)
+      self.tenant_type = conversation.tenant_type
+      self.tenant_id = conversation.tenant_id
+    end
+
     # Authorship is a signature, not a conversation seat. A host may keep
     # staff in a separate model without giving them messaging capabilities.
     # Never implicitly create that identity while sending a message.
@@ -561,8 +595,21 @@ module Chats
       end
     end
 
+    # A message created with a timestamp of its own (`message!(…, at:)`, an
+    # importer's `created_at:`) may be older than what the conversation
+    # already holds: it becomes the last message only if it is the newest,
+    # so the pointer is recomputed rather than moved to it. Every other
+    # message is the newest by construction.
     def register_on_conversation
+      return conversation.recompute_last_message! if @created_at_given
+
       conversation.register_last_message!(self)
+    end
+
+    # Asked before ActiveRecord stamps the row (timestamps are set after
+    # validation), which is the only moment "given" and "defaulted" differ.
+    def note_given_timestamp
+      @created_at_given = created_at.present?
     end
 
     def heal_conversation_pointers

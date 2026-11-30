@@ -77,7 +77,7 @@ module Chats
       return if messager.nil?
 
       badge = safe_join([
-                          turbo_stream_from(messager, :chats_badge),
+                          turbo_stream_from(*Chats.stream_for(messager, :chats_badge)),
                           render(partial: "chats/shared/unread_badge", locals: { count: messager.unread_chats_count })
                         ])
       return badge unless messager == chats_viewer

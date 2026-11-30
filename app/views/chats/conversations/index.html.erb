@@ -58,7 +58,7 @@
 <% end %>
 <%= chats_styles %>
 <div data-controller="chats--refresh-inbox">
-  <%= turbo_stream_from chats_current_messager, :chats_inbox %>
+  <%= turbo_stream_from(*Chats.stream_for(chats_current_messager, :chats_inbox)) %>
 </div>
 
 <% split = chats_two_panes? %>

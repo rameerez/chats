@@ -43,6 +43,13 @@ module Chats
     # concurrent joins race-safe. Same rationale as Conversation#direct_key.
     validate :group_must_have_room, on: :create
 
+    # The tenant boundary at every write to a seat (joining, reseating,
+    # reading, muting, leaving): only as its conversation's tenant. Not on
+    # destroy: seats are only ever destroyed with their conversation (which
+    # is guarded itself) or with their messager, an account that may hold
+    # seats in several tenants.
+    before_save { Chats::Tenancy.guard!(conversation) }
+
     after_update_commit :notify_departure, if: -> { saved_change_to_left_at? && left? }
 
     def owner? = role == "owner"
@@ -93,7 +100,16 @@ module Chats
     #   - `:unread_changed`, in the same case, once the read has COMMITTED
     #     (inside a host's transaction that rolls back, never): it promises
     #     subscribers the count they read is the one that stands.
-    def read!(at: Time.current)
+    #
+    # `broadcast: false` advances the horizon and says nothing on any
+    # stream: no "Seen" for the other side, no inbox refresh, no badge. For
+    # a read nobody is watching live (an import, a backfill, a headless
+    # reader whose screens are not chats'). The events still fire: they are
+    # your app's, not a stream's. A messager declared `acts_as_messager
+    # streams: false` (a guest in a widget) needs no flag: its read still
+    # tells the conversation ("Seen"), and the gem never broadcasts to an
+    # inbox, a badge or a dock it does not have.
+    def read!(at: Time.current, broadcast: true)
       return self if last_read_at && last_read_at >= at
 
       had_unread = unread?
@@ -108,9 +124,7 @@ module Chats
           Chats::AfterCommit.run(connection, key: [:unread_consumed, id]) { Chats.notify(:unread_changed, **seat) }
         end
       end
-      broadcast_read_state if Chats.config.read_receipts
-      Chats::Broadcasts.refresh_inbox_of(messager)
-      Chats::Broadcasts.update_badge_of(messager)
+      broadcast_read if broadcast
       Chats.notify(:conversation_read, conversation: conversation, participant: self) if had_unread
       self
     end
@@ -138,16 +152,27 @@ module Chats
     # Direct conversations have their +direct_key+ recomputed, so the thread
     # keeps resolving through `chat_with` for the NEW pair instead of
     # stranding a duplicate.
-    def reseat!(new_messager)
+    #
+    # `messages: true` hands over what the old messager said and reacted to
+    # HERE as well: the guest who signs up IS the person who wrote those
+    # lines, so they become the user's (on their side of the thread, theirs
+    # to edit, and still there when the guest row is deleted). An author's
+    # signature is left alone: it names who wrote for the seat, not the seat.
+    #
+    #   visitor.chat_participations.each { |seat| seat.reseat!(user, messages: true) }
+    def reseat!(new_messager, messages: false)
       raise ArgumentError, "reseat! requires a messager" if new_messager.nil?
       unless Chats.messager_class?(new_messager.class)
         raise Chats::NotAllowedError, "#{new_messager.class.name} is not a messager (acts_as_messager)"
       end
 
+      Chats::Tenancy.refuse_foreign!(new_messager, key: Chats::Tenancy.key_of(conversation))
       refuse_reseat_conflicts!(new_messager)
 
       transaction do
+        previous = { type: messager_type, id: messager_id }
         update!(messager: new_messager)
+        hand_over_messages!(previous, new_messager) if messages
         conversation.reindex_direct_key!
       end
 
@@ -207,7 +232,9 @@ module Chats
       other = conversation.other_participants(messager).includes(:messager).first&.messager
       return if other.nil?
 
-      existing = Chats::Conversation.direct_between(new_messager, other, about: conversation.subject)
+      key = Chats::Conversation.direct_key_for([new_messager, other], subject: conversation.subject,
+                                                                      tenant: conversation.own_tenant)
+      existing = Chats::Conversation.find_by(direct_key: key)
       return if existing.nil? || existing == conversation
 
       raise Chats::NotAllowedError,
@@ -224,8 +251,31 @@ module Chats
       errors.add(:base, :group_full, count: max)
     end
 
-    def broadcast_read_state
-      Chats::Broadcasts.read_state(conversation)
+    # What a read tells the streams: the conversation ("Seen", when read
+    # receipts are on) and the reader's own inbox and badges.
+    def broadcast_read
+      Chats::Tenancy.broadcasting(conversation) do
+        Chats::Broadcasts.read_state(conversation) if Chats.config.read_receipts
+        next unless Chats.streams_for?(messager)
+
+        Chats::Broadcasts.refresh_inbox_of(messager)
+        Chats::Broadcasts.update_badge_of(messager)
+      end
+    end
+
+    # The old messager's messages and reactions in THIS conversation become
+    # the new one's. `update_all`: nothing is said again, so nothing is
+    # broadcast or notified; `updated_at` moves so an open thread's catch-up
+    # re-renders the bubbles on their new side.
+    def hand_over_messages!(previous, new_messager)
+      now = Time.current
+      to = { type: new_messager.class.polymorphic_name, id: new_messager.id }
+
+      conversation.messages.where(sender_type: previous[:type], sender_id: previous[:id])
+                  .update_all(sender_type: to[:type], sender_id: to[:id], updated_at: now)
+      Chats::Reaction.where(message_id: conversation.messages.select(:id),
+                            reactor_type: previous[:type], reactor_id: previous[:id])
+                     .update_all(reactor_type: to[:type], reactor_id: to[:id], updated_at: now)
     end
   end
 end
