@@ -523,21 +523,22 @@ CREATE POLICY chats_messages_tenant ON chats_messages
   USING (tenant_type = 'Organization' AND tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint)
   WITH CHECK (tenant_type = 'Organization' AND tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint);
 
--- Seats and reactions have no tenant of their own: they are visible when their conversation / message is.
+-- Seats and reactions have no tenant of their own: they are their conversation's / message's tenant's.
+-- The tenant is named in the subquery, not left to the parent's own policy: see below.
 ALTER TABLE chats_participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chats_participants FORCE ROW LEVEL SECURITY;
 CREATE POLICY chats_participants_tenant ON chats_participants
-  USING (EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id))
-  WITH CHECK (EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id));
+  USING (EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id AND c.tenant_type = 'Organization' AND c.tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint))
+  WITH CHECK (EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id AND c.tenant_type = 'Organization' AND c.tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint));
 
 ALTER TABLE chats_reactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chats_reactions FORCE ROW LEVEL SECURITY;
 CREATE POLICY chats_reactions_tenant ON chats_reactions
-  USING (EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id))
-  WITH CHECK (EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id));
+  USING (EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id AND m.tenant_type = 'Organization' AND m.tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint))
+  WITH CHECK (EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id AND m.tenant_type = 'Organization' AND m.tenant_id = NULLIF(current_setting('app.organization_id', true), '')::bigint));
 ```
 
-Cast to your key's type (`::uuid`), name your own setting, and have `config.around_tenant` set it (`SELECT set_config('app.organization_id', …, true)` inside your transaction, or however your app already does). `NULLIF(…, '')` because a custom setting that was set once reads back as an empty string, not NULL, after it is reset. The gem's writes satisfy these as they are: a conversation is inserted already stamped, a message with its conversation's tenant, and seats and reactions only ever hang off rows the policy lets through. Remember that a superuser and the tables' owner bypass policies (`FORCE` covers the owner), and that under these policies the rows with no tenant are invisible to everyone: [move them](docs/tenancy.md) first. This is an example to adapt, not something the gem runs; nothing here requires PostgreSQL, and the suite applies exactly these policies on its PostgreSQL leg (`test/tenancy_rls_test.rb`).
+Cast to your key's type (`::uuid`), name your own setting, and have `config.around_tenant` set it (`SELECT set_config('app.organization_id', …, true)` inside your transaction, or however your app already does). `NULLIF(…, '')` because a custom setting that was set once reads back as an empty string, not NULL, after it is reset. The seat and reaction policies name the tenant inside the `EXISTS` on purpose. A bare `EXISTS (SELECT 1 FROM chats_conversations …)` would let a session write a seat wherever it can merely *read* the parent, and the day you add a read-only policy to the parents (a staff view across organizations) that is everywhere. The gem's writes satisfy these as they are: a conversation is inserted already stamped, a message with its conversation's tenant, and seats and reactions only ever hang off rows the policy lets through. Remember that a superuser and the tables' owner bypass policies (`FORCE` covers the owner), and that under these policies the rows with no tenant are invisible to everyone: [move them](docs/tenancy.md) first. This is an example to adapt, not something the gem runs; nothing here requires PostgreSQL, and the suite applies exactly these policies on its PostgreSQL leg (`test/tenancy_rls_test.rb`).
 
 ### What it doesn't do
 

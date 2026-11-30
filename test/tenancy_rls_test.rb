@@ -21,8 +21,10 @@ class TenancyRlsTest < ActiveSupport::TestCase
   POLICIES = {
     chats_conversations: OWN_ROW,
     chats_messages: OWN_ROW,
-    chats_participants: "EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id)",
-    chats_reactions: "EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id)"
+    chats_participants: "EXISTS (SELECT 1 FROM chats_conversations c WHERE c.id = chats_participants.conversation_id " \
+                        "AND c.tenant_type = 'Organization' AND c.tenant_id = #{TENANT})",
+    chats_reactions: "EXISTS (SELECT 1 FROM chats_messages m WHERE m.id = chats_reactions.message_id " \
+                     "AND m.tenant_type = 'Organization' AND m.tenant_id = #{TENANT})"
   }.freeze
 
   setup do
@@ -103,6 +105,33 @@ class TenancyRlsTest < ActiveSupport::TestCase
           end
         end
         assert_match(/row-level security/, error.message)
+      end
+    end
+  end
+
+  test "a read-only policy on the parents opens no write to seats or reactions" do
+    conversation = Chats.with_tenant(@acme) { converse("Acme") }
+    message = Chats.with_tenant(@acme) { conversation.messages.first }
+    # What a host adds for a staff view across organizations: every
+    # conversation and message readable, none writable.
+    connection.execute("RESET ROLE")
+    %w[chats_conversations chats_messages].each do |table|
+      connection.execute("CREATE POLICY #{table}_staff ON #{table} FOR SELECT USING (true)")
+    end
+    connection.execute("SET LOCAL ROLE #{ROLE}")
+
+    Chats.with_tenant(@globex) do
+      Chats.without_tenant do
+        assert_equal conversation, Chats::Conversation.find(conversation.id), "readable, as the host meant"
+
+        seat = { conversation_id: conversation.id, messager_type: "User", messager_id: create_user.id }
+        reaction = { message_id: message.id, reactor_type: "User", reactor_id: @alice.id, emoji: "🎉" }
+        { Chats::Participant => seat, Chats::Reaction => reaction }.each do |model, row|
+          error = assert_raises(ActiveRecord::StatementInvalid) do
+            model.transaction(requires_new: true) { model.insert_all!([row]) }
+          end
+          assert_match(/row-level security/, error.message)
+        end
       end
     end
   end

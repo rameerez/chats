@@ -74,7 +74,9 @@ walks an existing install through it.
   PostgreSQL policies (the two tenant tables by column, seats and reactions
   through their parent), and `test/tenancy_rls_test.rb` applies them as a
   role that policies bind and runs the gem's writes, reads and broadcasts
-  under them. Nothing requires PostgreSQL.
+  under them. The seat and reaction policies name the tenant inside their
+  `EXISTS`, so a read-only policy a host adds to the parents opens no
+  write to them. Nothing requires PostgreSQL.
 - **`Chats::Conversation#move_to_tenant!(tenant)`** for the rows an install
   already has: the conversation, its messages and its direct identity in one
   transaction; refuses a collision, or a participant or a subject of
