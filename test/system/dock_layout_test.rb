@@ -62,6 +62,17 @@ class DockLayoutTest < ActionDispatch::SystemTestCase
     end
   end
 
+  test "resetting the browser clears both the login and the dock state" do
+    sign_in_at(1024)
+    page.execute_script("localStorage.setItem('test-dock-state', 'open')")
+    assert_equal "open", page.evaluate_script("localStorage.getItem('test-dock-state')")
+
+    page.reset!
+    visit "/"
+    assert_no_selector ".chats-dock", visible: :all
+    assert_nil page.evaluate_script("localStorage.getItem('test-dock-state')")
+  end
+
   test "reopening a folded window at 768px folds the other one in use, and stays on screen" do
     sign_in_at(768)
     open_panel

@@ -19,6 +19,7 @@ ActiveRecord::MigrationContext.new(ActiveRecord::Migrator.migrations_paths).migr
 require "rails/test_help"
 require "minitest/mock"
 require "mocha/minitest"
+require_relative "support/chrome_test_origin"
 
 # Filter out Minitest backtrace while allowing backtrace from other libraries
 # to be shown.
