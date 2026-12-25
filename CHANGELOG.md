@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.3] - 2026-12-25
+
+### Fixed
+
+- The engine no longer adds ten JavaScript preload links to every page.
+  All controller names, shared imports and host overrides still work.
+  Eager Stimulus apps still load every controller at startup, while lazy
+  apps fetch controllers as they appear. No migration or setup is needed.
+
 ## [0.7.2] - 2026-10-19
 
 **0.7.2**: **No migration, nothing to configure.**
