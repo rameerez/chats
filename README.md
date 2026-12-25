@@ -780,6 +780,14 @@ rails generate chats:views
 
 Override any bundled Stimulus controller by pinning the same importmap key — host pins win. The current keys are `controllers/chats/thread_controller`, `controllers/chats/composer_controller`, `controllers/chats/debounced_submit_controller`, `controllers/chats/refresh_inbox_controller`, `controllers/chats/unread_badge_controller`, `controllers/chats/dock_controller`, `controllers/chats/split_controller`, and `controllers/chats/tray_controller`. What the inbox, thread, badge, dock and tray controllers share to catch up on missed broadcasts is `chats/recovery` (`recoverMissedBroadcasts`, `renderStreamFrom`); a controller of your own can import it too. The dock's sheet and the tray's share `chats/sheet` (`around`, `holdInert`, `releaseInert`, `lockScroll`, `fitViewport`).
 
+### When does the browser download chat JavaScript?
+
+All eight controllers and both shared modules stay in the import map with `preload: false`. The host decides when to fetch them.
+
+- The stock `eagerLoadControllersFrom` imports every controller at startup, including on pages without chat.
+- To fetch controllers as their `data-controller` attributes appear, including in Turbo updates, switch to [`lazyLoadControllersFrom`](https://github.com/hotwired/stimulus-rails#usage-with-import-map) in `app/javascript/controllers/index.js`. The dock and tray still import `chats/recovery` and `chats/sheet` when they load.
+- To preload a particular controller, pin its key with `preload: true` in your app’s `config/importmap.rb`. Your pin takes precedence.
+
 ## Configuration reference
 
 Everything lives in `config/initializers/chats.rb` (the install generator writes a fully-annotated version):

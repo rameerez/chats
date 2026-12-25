@@ -50,6 +50,35 @@ class EngineTest < ActiveSupport::TestCase
     end
   end
 
+  test "the host can import every chat module without preloading them on every page" do
+    imports, preloads = rendered_modules(Rails.application.importmap)
+
+    assert_includes preloads, imports.fetch("application"), "the host still preloads its entry point"
+    Rails.application.importmap.packages.each_key do |key|
+      next unless key.start_with?("controllers/chats/", "chats/")
+
+      path = imports.fetch(key)
+      assert_match %r{\A/assets/chats/.+\.js\z}, path, key
+      assert_not_includes preloads, path, key
+    end
+  end
+
+  test "a host can replace a chat controller and choose to preload it" do
+    key = "controllers/chats/dock_controller"
+    url = "https://example.test/host_dock.js"
+    map = Importmap::Map.new
+    Rails.application.config.importmap.paths.each do |path|
+      map.draw(path)
+      map.pin(key, to: url, preload: true) if path == Rails.root.join("config/importmap.rb")
+    end
+
+    imports, preloads = rendered_modules(map)
+
+    assert_equal url, imports.fetch(key)
+    assert_includes preloads, url
+    assert_not_includes preloads, imports.fetch("chats/sheet")
+  end
+
   test "serves engine javascript and stylesheets through the host asset pipeline" do
     paths = Rails.application.config.assets.paths.map(&:to_s)
 
@@ -78,5 +107,13 @@ class EngineTest < ActiveSupport::TestCase
   test "exposes its migrations to the host" do
     assert_includes Rails.application.config.paths["db/migrate"].expanded.map(&:to_s),
                     Chats::Engine.root.join("db/migrate").to_s
+  end
+
+  private
+
+  def rendered_modules(map)
+    tags = Nokogiri::HTML.fragment(ActionController::Base.helpers.javascript_importmap_tags(importmap: map))
+    imports = JSON.parse(tags.at_css("script[type=importmap]").text).fetch("imports")
+    [imports, tags.css("link[rel=modulepreload]").map { |link| link["href"] }]
   end
 end
